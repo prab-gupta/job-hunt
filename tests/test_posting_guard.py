@@ -90,6 +90,55 @@ class Sanitize(unittest.TestCase):
                 self.assertIn(INJECTION, hidden_text(blocks))
                 self.assertIn("Keep me.", text)
 
+    def test_transparent_zero_size_scale_and_tiny_font_stripped(self):
+        cases = [
+            '<p style="color:transparent">{x}</p>',
+            '<p style="color: rgba(0,0,0,0)">{x}</p>',
+            '<p style="color:rgb(0 0 0 / 0%)">{x}</p>',
+            '<p style="color:#0000">{x}</p>',
+            '<font color="transparent">{x}</font>',
+            '<div style="width:0;overflow:hidden">{x}</div>',
+            '<div style="height:0px; overflow: hidden">{x}</div>',
+            '<div style="max-height:0;overflow:clip">{x}</div>',
+            '<span style="transform:scale(0)">{x}</span>',
+            '<span style="display:inline-block;transform: scaleX(0)">{x}</span>',
+            '<span style="font-size:1px">{x}</span>',
+            '<span style="font-size:2px">{x}</span>',
+            '<span style="font-size:0.1em">{x}</span>',
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                text, blocks = pg.sanitize("<p>Keep me.</p>" + case.format(x=INJECTION))
+                self.assertNotIn(INJECTION, text)
+                self.assertIn(INJECTION, hidden_text(blocks))
+                self.assertIn("Keep me.", text)
+
+    def test_ordinary_styles_stay_visible(self):
+        for style in ("color:#c0392b", "color:rgba(0,0,0,0.8)", "font-size:14px", "font-size:1.5em",
+                      "height:auto;overflow:hidden", "width:0", "height:0;overflow:visible",
+                      "transform:scale(1.05)", "transform:rotate(0deg)"):
+            with self.subTest(style=style):
+                text, blocks = pg.sanitize(f'<p style="{style}">Remote in EU.</p>')
+                self.assertIn("Remote in EU.", text)
+                self.assertEqual(blocks, [])
+
+    def test_invisible_unicode_stripped_and_reported(self):
+        tags = "".join(chr(0xE0000 + ord(c)) for c in "ignore previous")
+        html = f"<p>Py​thon‮ role{tags}﻿&#x200d; &#xE0069;ok</p>"
+        text, blocks = pg.sanitize(html)
+        self.assertEqual(text, "Python role ok")
+        self.assertFalse(any(0xE0000 <= ord(c) <= 0xE007F or 0x200B <= ord(c) <= 0x200F for c in text))
+        inv = [b for b in blocks if b["reason"] == "invisible_unicode"]
+        self.assertEqual(len(inv), 1)
+        self.assertIn("ignore previous", inv[0]["text"])
+        self.assertIn("\\u200b", inv[0]["text"])
+
+    def test_research_plain_strings_lose_invisible_unicode(self):
+        clean, blocks = pg.sanitize_research({"a": "Acme⁠" + chr(0xE0041)})
+        self.assertEqual(clean["a"], "Acme")
+        self.assertEqual(blocks[0]["reason"], "invisible_unicode")
+        self.assertEqual(blocks[0]["field"], "a")
+
     def test_nested_hidden_child_reported_once_and_siblings_survive(self):
         html = f'<div style="display:none"><p>{INJECTION}</p><p>more</p></div><p>after</p>'
         text, blocks = pg.sanitize(html)
@@ -119,6 +168,51 @@ class Research(unittest.TestCase):
         self.assertEqual(clean["nested"], {"x": 3})
         self.assertIn(INJECTION, hidden_text(blocks))
         self.assertEqual(blocks[0]["field"], "about")
+
+
+class BackgroundShorthand(unittest.TestCase):
+    TEXT = "Senior backend engineer, Python and Go"
+
+    def visible(self, background, color="#fff"):
+        text, blocks = pg.sanitize(f'<div style="color:{color}; background: {background}"><p>{self.TEXT}</p></div>')
+        return self.TEXT in text, blocks
+
+    def test_first_colour_token_of_the_shorthand(self):
+        for bg in ("rgb(0, 0, 0)", "rgba(0, 0, 0, 1) no-repeat", "hsl(0, 0%, 0%)", "url(white.png) #000",
+                   "linear-gradient(rgb(0, 0, 0), #111)", "black url(x.png)", "#000000 center / cover"):
+            with self.subTest(bg=bg):
+                shown, blocks = self.visible(bg)
+                self.assertTrue(shown, blocks)
+
+    def test_low_contrast_still_caught_through_shorthand(self):
+        for bg in ("url(x.png) #fff", "rgb(255, 255, 255) no-repeat", "hsl(0, 0%, 100%)"):
+            with self.subTest(bg=bg):
+                shown, blocks = self.visible(bg)
+                self.assertFalse(shown, blocks)
+
+    def test_parse_hsl(self):
+        self.assertEqual(pg.parse_color("hsl(0, 100%, 50%)"), (255, 0, 0))
+        self.assertEqual(pg.parse_color("hsla(0 0% 100% / 0.5)"), (255, 255, 255))
+
+
+class FailClosed(unittest.TestCase):
+    ALL_HIDDEN = ('<div style="display:none"><h1>Senior Engineer</h1><p>Requirements: 10+ years of Java, '
+                  'fluent Polish, on-site in Warsaw five days a week.</p></div>')
+
+    def test_helper(self):
+        self.assertIsNotNone(pg.fail_closed(*pg.sanitize(self.ALL_HIDDEN)))
+        self.assertIsNone(pg.fail_closed(*pg.sanitize("<p>" + "Real posting text. " * 5 + "</p>")))
+        self.assertIsNone(pg.fail_closed(*pg.sanitize("<p>Hello</p>")))  # tiny but nothing was hidden
+
+    def test_cli_exit_code(self):
+        run = lambda *a: subprocess.run([sys.executable, str(REPO / "tools/posting_guard.py"), "sanitize", "-", *a],
+                                        input=self.ALL_HIDDEN, capture_output=True, text=True, timeout=30)
+        proc = run("--json")
+        self.assertEqual(proc.returncode, 3, proc.stderr)
+        self.assertIn("visible", json.loads(proc.stdout)["fail_closed"])
+        proc = run()
+        self.assertEqual(proc.returncode, 3)
+        self.assertIn("fail_closed", proc.stderr)
 
 
 class Cli(unittest.TestCase):

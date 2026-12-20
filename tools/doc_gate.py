@@ -8,8 +8,9 @@ Checks the .tex source (banned TeX primitives, unreplaced [placeholders],
 unescaped %, forbidden_claims, frozen employer/title/dates, photo layout),
 compiles it (CV: tectonic --untrusted; cover letter: xelatex -no-shell-escape with
 openin_any=p from the folder holding cover.cls), scans the log for missing fonts,
-checks page count and the UTF-8 text layer, then writes a gate-receipt/v1 file to
-loop/.gate-receipts/<sha256>.json (schema: mcp/tracker-server/README.md).
+checks page count and the UTF-8 text layer (a cover letter must name --company and
+--role when given; CVs are exempt), then writes a gate-receipt/v1 file with
+"kind": "cv" | "cover" to loop/.gate-receipts/<sha256>.json (schema: mcp/tracker-server/README.md).
 Exit 0 = passed (receipt ok:true), 1 = failed (receipt ok:false), 2 = bad usage.
 """
 from __future__ import annotations
@@ -42,9 +43,22 @@ _ESCAPE_RE = re.compile("|".join(re.escape(c) for c in _ESCAPES))
 
 # File I/O, execution and catcode/definition tricks. The whole file is scanned:
 # the shipped template, cover.cls and cover_example.tex use none of these.
+# Package file I/O: catchfile, filecontents, pdfpages, csvsimple, datatool, attachfile,
+# embedfile, import (\import/\subimport/\includefrom; \inputfrom hits "input"), subfiles.
 _BANNED_SUBSTRINGS = ("input", "openin", "openout", "write", "immediate", "catcode", "csname",
-                      "scantokens", "makeatletter", "iffileexists")
+                      "scantokens", "makeatletter", "iffileexists", "catchfile", "filecontents",
+                      "includepdf", "csv", "dtlload", "dtlread", "attachfile", "embedfile",
+                      "import", "includefrom", "subfile")
 _BANNED_EXACT = {"include", "read", "def", "edef", "gdef", "xdef", "let"}
+# ponytail: blocklist, not allowlist; an unlisted package with file I/O still gets through,
+# cover.cls is scanned at compile time by the same list. Switch to a package
+# allowlist if new templates ever need arbitrary packages. `import` itself stays loadable
+# (cv/main_example.tex has \usepackage{import}); its commands are banned above.
+_BANNED_PACKAGES = {"catchfile", "filecontents", "csvsimple", "csvsimple-l3", "csvsimple-legacy",
+                    "datatool", "datatool-base", "pdfpages", "attachfile", "attachfile2", "embedfile",
+                    "subfiles"}
+_PACKAGE_RE = re.compile(r"\\(?:usepackage|RequirePackage|RequirePackageWithOptions)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+_BANNED_ENV_RE = re.compile(r"\\begin\s*\{\s*(filecontents\*?)\s*\}")
 _CONTROL_WORD_RE = re.compile(r"\\([A-Za-z@]+)")
 # A bracketed run with a letter, opened at line start or after whitespace / { / (.
 # Optional args (\usepackage[T1], \\[8pt], minipage}[t]) follow a letter, \ or } and are skipped.
@@ -86,6 +100,10 @@ def find_banned_primitives(tex: str) -> list[str]:
         word = match.group(1).lower()
         if word in _BANNED_EXACT or any(s in word for s in _BANNED_SUBSTRINGS):
             hits.append("\\" + match.group(1))
+    for match in _PACKAGE_RE.finditer(tex):
+        hits.extend(f"package {name}" for name in (n.strip() for n in match.group(1).split(","))
+                    if name in _BANNED_PACKAGES)
+    hits.extend(f"environment {env}" for env in _BANNED_ENV_RE.findall(tex))
     if "^^" in tex:
         hits.append("^^ (character-code escape)")
     return sorted(set(hits))
@@ -212,6 +230,27 @@ def check_source(tex: str, profile: dict, kind: str) -> list[str]:
     return errs
 
 
+def _norm_words(text: str) -> str:
+    """casefold, drop TeX escapes and punctuation, collapse whitespace; padded for word matching."""
+    text = re.sub(r"\\([%&$#_{}])", r"\1", str(text or "")).casefold()
+    return " " + " ".join(re.sub(r"[\W_]+", " ", text).split()) + " "
+
+
+def check_row_names(text: str, kind: str, company: str, role: str) -> list[str]:
+    """A cover letter must name the row's company and role (a wrong-company letter must not get a
+    receipt). CVs are deliberately exempt: a tailored CV legitimately need not mention the target
+    company or role title, so requiring it would force filler text into every CV."""
+    if kind != "cover":
+        return []
+    hay = _norm_words(text)
+    errs = []
+    for field, value in (("company", company), ("role", role)):
+        needle = _norm_words(value)
+        if needle.strip() and needle not in hay:
+            errs.append(f"cover letter does not name the row's {field} {value!r} (wrong company/role letter?)")
+    return errs
+
+
 def check_log(log: str) -> list[str]:
     return [f"missing font in TeX log: {line.strip()}" for line in dict.fromkeys(_LOG_FONT_RE.findall(log or ""))]
 
@@ -221,8 +260,12 @@ def compile_doc(tex_path: Path, kind: str) -> tuple[Path, str]:
     tex_path = Path(tex_path).resolve()
     env = dict(os.environ)
     if kind == "cover":
-        if not (tex_path.parent / "cover.cls").is_file():
+        cls = tex_path.parent / "cover.cls"
+        if not cls.is_file():
             raise GateError("a cover letter must sit next to cover.cls (cover_letters/) so its fonts resolve")
+        banned = find_banned_primitives(cls.read_text(encoding="utf-8", errors="replace"))
+        if banned:
+            raise GateError("cover.cls uses banned TeX primitive(s): " + ", ".join(banned))
         engine = "xelatex"
         cmd = ["xelatex", "-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", tex_path.name]
         env.update(openin_any="p", openout_any="p")
@@ -247,9 +290,11 @@ def compile_doc(tex_path: Path, kind: str) -> tuple[Path, str]:
 
 
 def write_receipt(root: Path, ok: bool, artifact: Path | None, url: str, company: str, role: str,
-                  violations: list[str], gate: str = "doc_gate", artifact_sha256: str = "") -> str | None:
+                  violations: list[str], gate: str = "doc_gate", artifact_sha256: str = "",
+                  kind: str | None = None) -> str | None:
     """Write a gate-receipt/v1 file; returns its id (sha256 of the bytes), or None when the
-    artifact sits outside root. artifact=None (validate_form_payload) records only artifact_sha256."""
+    artifact sits outside root. artifact=None (validate_form_payload) records only artifact_sha256.
+    kind ('cv' | 'cover') is recorded only when given; other gates' receipts stay unchanged."""
     body = {
         "schema": "gate-receipt/v1",
         "gate": gate,
@@ -266,6 +311,8 @@ def write_receipt(root: Path, ok: bool, artifact: Path | None, url: str, company
         except ValueError:
             return None
         body["artifact_sha256"] = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    if kind:
+        body["kind"] = kind
     if violations:
         body["violations"] = violations
     data = json.dumps(body, sort_keys=True, ensure_ascii=False, indent=2).encode("utf-8")
@@ -302,12 +349,13 @@ def run_gate(tex_path, kind: str, profile: dict, url: str = "", company: str = "
                 allowed = COVER_PAGES
             text = verify_pdf.verify_pdf(pdf, allowed, required_text=[r for r in required if r])
             violations += [f"forbidden claim in PDF text: {c}" for c in _claim_hits(profile.get("forbidden_claims"), text)]
+            violations += check_row_names(text, kind, company, role)
         except (GateError, verify_pdf.VerificationError) as exc:
             violations.append(str(exc))
     violations = list(dict.fromkeys(violations))
     ok = not violations
     artifact = pdf if pdf is not None and Path(pdf).is_file() else tex_path
-    rid = write_receipt(root, ok, Path(artifact), url, company, role, violations)
+    rid = write_receipt(root, ok, Path(artifact), url, company, role, violations, kind=kind)
     if rid is None and ok:
         ok = False
         violations.append(f"{artifact} is outside {root}; no receipt minted")

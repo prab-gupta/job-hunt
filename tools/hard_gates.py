@@ -7,9 +7,16 @@ Run on the posting_guard-sanitized posting text BEFORE any tailoring. Checks:
   C1 / required ...) that is not in `candidate.languages`. The language the ad is
   written in does not count: a German ad whose duties need English passes.
   "nice to have" / "a plus" / "preferred" mentions never fail.
-- years: a required experience minimum above `hard_gates.max_years`
-  ("5+ years", "at least 5 years", "3-5 years" -> 3).
-- excluded: any `hard_gates.excluded_terms` / `hard_gates.excluded_stack` phrase.
+- years: a required minimum above `hard_gates.max_years`: "5+ years", "at least 5 years",
+  "minimum (of) 5 years", "3-5 years" (-> 3), "5 years of", number words ("seven",
+  "a decade"), with or without the word "experience". Optional phrasing (nice to have /
+  a plus / preferred / bonus ...) suppresses only its own clause (split on , ; and / but);
+  company-age clauses ("founded 15 years ago", "for over 10 years we have") are ignored.
+- excluded: any `hard_gates.excluded_terms` / `hard_gates.excluded_stack` phrase as a whole
+  word, case-insensitive ("Java" does not hit "JavaScript"; "C++" and ".NET" work).
+- fail closed: text under MIN_TEXT_CHARS (40) non-space characters fails with
+  "posting text empty/too short to evaluate" (exit 1), so a sanitizer that hid everything
+  or a login wall never passes.
 - degree: a required (not preferred) degree level above the highest level in
   `education[]` (bachelor < master < phd).
 - geography: with `--location` and `geo_preferences.open_to_relocation` false, the
@@ -17,7 +24,8 @@ Run on the posting_guard-sanitized posting text BEFORE any tailoring. Checks:
   "Remote" matches a remote tier).
 
 Usage: python3 tools/hard_gates.py <posting.txt|-> [--location "..."] [--profile config/profile.json]
-Prints {"passed": bool, "reasons": [...]}; exit 0 pass, 1 fail, 2 bad input.
+Prints {"passed": bool, "reasons": [...]}; exit 0 pass, 1 fail (incl. empty/too-short text),
+2 bad input (unreadable profile or posting file).
 """
 from __future__ import annotations
 
@@ -78,6 +86,28 @@ YEARS = re.compile(
     r"(?:years?|yrs?|jahre?n?|anni|ans|años|lat|jaar)\b",
     re.I,
 )
+# Fail closed below this many non-space characters: about one short sentence; no real posting
+# is shorter, while an all-hidden page, login wall or fetch error usually is.
+MIN_TEXT_CHARS = 40
+_UNIT = r"(?:years?|yrs?|jahre?n?|anni|ans|años|lat|jaar)\b"
+YEARS_REQ = re.compile(
+    rf"(\d{{1,2}})\s*(?:\+|plus\b)\s*{_UNIT}"
+    rf"|(?:at least|minimum(?: of)?|min\.|no less than|no fewer than)\s+(\d{{1,2}})\s*\+?\s*{_UNIT}"
+    rf"|(\d{{1,2}})\s*(?:-|–|to)\s*\d{{1,2}}\s*{_UNIT}"
+    rf"|(\d{{1,2}})\s*{_UNIT}\s+of\b",
+    re.I,
+)
+_NUM_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split()) if i}
+_NUM_WORD_RE = re.compile(r"\b(?:(?:a|one) (decade)|(" + "|".join(_NUM_WORDS) + r"))\b", re.I)
+# Clauses about the company's age or the future, not the candidate's experience.
+# ponytail: keyword heuristic; "we have" also drops a rare "we have a 8+ years requirement".
+NOT_REQUIREMENT = re.compile(
+    r"\bago\b|\bfounded\b|\bestablished\b|\bin business\b|\b(?:in|on) the market\b|\bwe have\b|"
+    r"\bwe've\b|\bour (?:company|team|firm|business)\b|\bhistory\b|\btrack record\b|\banniversary\b|\bwithin\b",
+    re.I,
+)
+CLAUSE_SPLIT = re.compile(r"[,;]|\s(?:and|but|while|whereas)\s", re.I)
 DEGREE_LEVELS = (
     (3, re.compile(r"ph\.?\s?d|doctor(?:ate|al)|promotion|dottorato", re.I)),
     (2, re.compile(r"master'?s?|\bm\.?sc\b|\bm\.?eng\b|\bmba\b|\bm\.?a\.?\b|\bms\b", re.I)),
@@ -125,22 +155,35 @@ def check_years(text: str, profile: dict) -> list[str]:
     max_years = (profile.get("hard_gates") or {}).get("max_years")
     if max_years is None:
         return []
-    out = []
     for sent in _sentences(text):
-        if not EXPERIENCE.search(sent) or OPTIONAL.search(sent):
-            continue
-        for m in YEARS.finditer(sent):
-            n = int(m.group(1))
-            if n > max_years:
-                out.append(f"years: requires {n}+ years of experience (max_years {max_years}): \"{sent.strip()[:120]}\"")
-    return out[:1]
+        sent = _NUM_WORD_RE.sub(lambda m: "10 years" if m.group(1) else _NUM_WORDS[m.group(2).lower()], sent)
+        experience = EXPERIENCE.search(sent)
+        for clause in CLAUSE_SPLIT.split(sent):
+            if OPTIONAL.search(clause) or NOT_REQUIREMENT.search(clause):
+                continue
+            found = [int(next(g for g in m.groups() if g)) for m in YEARS_REQ.finditer(clause)]
+            if experience:
+                found += [int(m.group(1)) for m in YEARS.finditer(clause)]
+            if any(n > max_years for n in found):
+                n = max(found)
+                return [f"years: requires {n}+ years of experience (max_years {max_years}): \"{sent.strip()[:120]}\""]
+    return []
 
 
 def check_excluded(text: str, profile: dict) -> list[str]:
     gates = profile.get("hard_gates") or {}
-    low = (text or "").lower()
     terms = list(gates.get("excluded_terms") or []) + list(gates.get("excluded_stack") or [])
-    return [f"excluded: posting mentions '{t}'" for t in terms if t and t.lower() in low]
+    out = []
+    for t in terms:
+        t = str(t or "").strip()
+        if not t:
+            continue
+        # Word boundary only on a side that is a word character, so "C++" / ".NET" still match.
+        rx = ((r"(?<!\w)" if re.match(r"\w", t) else "") + r"\s+".join(map(re.escape, t.split()))
+              + (r"(?!\w)" if re.search(r"\w$", t) else ""))
+        if re.search(rx, text or "", re.I):
+            out.append(f"excluded: posting mentions '{t}'")
+    return out
 
 
 def check_degree(text: str, profile: dict) -> list[str]:
@@ -171,6 +214,10 @@ def check_geography(location: str | None, profile: dict) -> list[str]:
 
 
 def evaluate(text: str, profile: dict, location: str | None = None) -> dict:
+    if len("".join((text or "").split())) < MIN_TEXT_CHARS:
+        return {"passed": False, "reasons": [
+            f"posting text empty/too short to evaluate (< {MIN_TEXT_CHARS} non-space chars); "
+            "re-fetch the posting and check posting_guard hidden_blocks"]}
     reasons = (check_languages(text, profile) + check_years(text, profile) + check_excluded(text, profile)
                + check_degree(text, profile) + check_geography(location, profile))
     return {"passed": not reasons, "reasons": reasons}

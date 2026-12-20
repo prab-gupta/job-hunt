@@ -68,6 +68,7 @@ TAILORING = {
     "skills": {"AI & Automation": "MCP, Playwright, n8n", "Software": "Python, TypeScript, SQL"},
 }
 
+COVER_TEXT = f"{NAME} Dear Target Co Hiring Team, I am applying for the AI Engineer role."
 CLEAN_LOG = "This is XeTeX\nOutput written on x.pdf (1 page).\n"
 
 
@@ -85,7 +86,8 @@ def write_cover_tex(folder: Path, body: str = "I build reliable automation.") ->
     tex.write_text(
         "\\documentclass[]{cover}\n\\begin{document}\n"
         f"\\namesection{{}}{{{doc_gate.escape_latex(NAME)}}}{{zoe\\_a@example.com}}\n"
-        "\\currentdate{\\today}\n\\lettercontent{Dear Hiring Team,}\n"
+        "\\currentdate{\\today}\n\\lettercontent{Dear Target Co Hiring Team,}\n"
+        "\\lettercontent{I am applying for the AI Engineer role.}\n"
         f"\\lettercontent{{{doc_gate.escape_latex(body)}}}\n"
         f"\\closing{{Kind regards,}}\n\\signature{{{doc_gate.escape_latex(NAME)}}}\n\\end{{document}}\n",
         encoding="utf-8",
@@ -178,8 +180,29 @@ class SourceViolations(unittest.TestCase):
                         "\\csname input\\endcsname", "\\edef\\x{}", "^^5cinput"):
             self.assertRejected(self.tex.replace("\\end{document}", snippet + "\n\\end{document}"), "primitive")
 
+    def test_package_file_io_is_banned(self):
+        snippets = (
+            "\\CatchFileDef{\\x}{/etc/passwd}{}", "\\CatchFileEdef\\x{a}{}",
+            "\\begin{filecontents}{x.tex}\nhi\n\\end{filecontents}", "\\begin { filecontents* }[overwrite]{x}",
+            "\\filecontents{x}", "\\includepdf[pages=-]{secret.pdf}", "\\includepdfmerge{a.pdf}",
+            "\\csvreader{data.csv}{}{}", "\\csvautotabular{x.csv}", "\\DTLloaddb{db}{x.csv}",
+            "\\DTLloadrawdb{db}{x.csv}", "\\DTLread{x}", "\\attachfile{~/.ssh/id_rsa}", "\\textattachfile{x}{y}",
+            "\\embedfile{/etc/hosts}", "\\import{/etc/}{passwd}", "\\subimport{a/}{b}", "\\includefrom{a/}{b}",
+            "\\subfile{x}", "\\subfileinclude{x}", "\\verbatiminput{/etc/passwd}",
+        )
+        for pkg in ("catchfile", "filecontents", "csvsimple", "csvsimple-l3", "datatool", "pdfpages",
+                    "attachfile", "attachfile2", "embedfile", "subfiles"):
+            snippets += (f"\\usepackage{{{pkg}}}", f"\\usepackage[opt]{{xcolor, {pkg}}}",
+                         f"\\RequirePackage {{ {pkg} }}")
+        for snippet in snippets:
+            with self.subTest(snippet=snippet):
+                self.assertTrue(doc_gate.find_banned_primitives(snippet), snippet)
+                self.assertRejected(self.tex.replace("\\end{document}", snippet + "\n\\end{document}"), "primitive")
+
     def test_lookalikes_are_not_banned(self):
-        tex = self.tex.replace("\\end{document}", "\\includegraphics{x}\\letterspace\\definecolor\n\\end{document}")
+        tex = self.tex.replace("\\end{document}", "\\includegraphics{x}\\letterspace\\definecolor\n"
+                               "\\usepackage{xcolor,graphicx,datetime2}\\usepackage[utf8]{inputenc}\\usepackage{import}\n"
+                               "\\begin{itemize}\\end{itemize}\n\\end{document}")
         self.assertEqual([e for e in doc_gate.check_source(tex, PROFILE, "cv") if "primitive" in e], [])
 
     def test_unescaped_percent(self):
@@ -272,10 +295,47 @@ class Gate(unittest.TestCase):
         self.assertTrue(any("page" in v for v in result["violations"]), result["violations"])
         self.assertFalse(self.gate(tex, "cv", 3, self.cv_text())["ok"])
         cover = write_cover_tex(self.root / "cover_letters")
-        self.assertTrue(self.gate(cover, "cover", 1, NAME)["ok"])
-        two = self.gate(cover, "cover", 2, NAME)
+        self.assertTrue(self.gate(cover, "cover", 1, COVER_TEXT)["ok"])
+        two = self.gate(cover, "cover", 2, COVER_TEXT)
         self.assertFalse(two["ok"])
         self.assertTrue(any("page" in v for v in two["violations"]))
+
+    def test_receipt_records_document_kind(self):
+        cv = self.gate(self.write_cv(), "cv", 2, self.cv_text())
+        cover = self.gate(write_cover_tex(self.root / "cover_letters"), "cover", 1, COVER_TEXT)
+        for result, kind in ((cv, "cv"), (cover, "cover")):
+            body = json.loads((self.root / "loop/.gate-receipts" / f"{result['receipt_id']}.json").read_text())
+            self.assertEqual(body["kind"], kind)
+        rid = doc_gate.write_receipt(self.root, True, None, URL, "Target Co", "AI Engineer", [],
+                                     gate="validate_form_payload", artifact_sha256="0" * 64)
+        self.assertNotIn("kind", json.loads((self.root / "loop/.gate-receipts" / f"{rid}.json").read_text()))
+
+    def test_cover_letter_must_name_the_rows_company_and_role(self):
+        cover = write_cover_tex(self.root / "cover_letters")
+        wrong = self.gate(cover, "cover", 1, f"{NAME} Dear Other Corp Hiring Team, I am applying for the AI Engineer role.")
+        self.assertFalse(wrong["ok"])
+        self.assertTrue(any("company" in v and "Target Co" in v for v in wrong["violations"]), wrong["violations"])
+        body = json.loads((self.root / "loop/.gate-receipts" / f"{wrong['receipt_id']}.json").read_text())
+        self.assertIs(body["ok"], False)
+        no_role = self.gate(cover, "cover", 1, f"{NAME} Dear Target Co Hiring Team, I am applying for this role.")
+        self.assertFalse(no_role["ok"])
+        self.assertTrue(any("role" in v and "AI Engineer" in v for v in no_role["violations"]), no_role["violations"])
+        # A company that is only a substring of another word does not count.
+        self.assertFalse(self.gate(cover, "cover", 1, f"{NAME} Target Corp AI Engineer")["ok"])
+
+    def test_company_match_ignores_case_whitespace_and_escaping(self):
+        cover = write_cover_tex(self.root / "cover_letters")
+        with mock.patch.object(verify_pdf, "run_tool", fake_poppler(1, f"{NAME} Dear SMITH  \\&\nJONES team, A.I. engineer role")):
+            result = doc_gate.run_gate(cover, "cover", PROFILE, url=URL, company="Smith & Jones", role="A.I. Engineer",
+                                       root=self.root, compiler=self.fake_compile())
+        self.assertTrue(result["ok"], result["violations"])
+
+    def test_cv_need_not_name_the_company_and_no_row_keeps_old_behavior(self):
+        self.assertTrue(self.gate(self.write_cv(), "cv", 2, self.cv_text())["ok"])  # no "Target Co" in the CV text
+        cover = write_cover_tex(self.root / "cover_letters")
+        with mock.patch.object(verify_pdf, "run_tool", fake_poppler(1, NAME)):
+            result = doc_gate.run_gate(cover, "cover", PROFILE, url=URL, root=self.root, compiler=self.fake_compile())
+        self.assertTrue(result["ok"], result["violations"])
 
     def test_truncated_text_layer_is_rejected(self):
         tex = self.write_cv()
@@ -285,7 +345,7 @@ class Gate(unittest.TestCase):
     def test_missing_font_log_fails_and_receipt_says_false(self):
         cover = write_cover_tex(self.root / "cover_letters")
         log = CLEAN_LOG + 'The font "Raleway-Medium" cannot be found.\n'
-        result = self.gate(cover, "cover", 1, NAME, log=log)
+        result = self.gate(cover, "cover", 1, COVER_TEXT, log=log)
         self.assertFalse(result["ok"])
         self.assertTrue(any("Raleway-Medium" in v for v in result["violations"]))
         body = json.loads((self.root / "loop/.gate-receipts" / f"{result['receipt_id']}.json").read_text())
@@ -344,6 +404,18 @@ class CompileCommands(unittest.TestCase):
             tex.write_text("x", encoding="utf-8")
             with self.assertRaises(doc_gate.GateError):
                 doc_gate.compile_doc(tex, "cover")
+
+    def test_tampered_cover_cls_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tex = Path(tmp) / "cover_x.tex"
+            tex.write_text("x", encoding="utf-8")
+            cls = (REPO / "cover_letters/cover.cls").read_text(encoding="utf-8")
+            Path(tmp, "cover.cls").write_text(cls + "\n\\RequirePackage{catchfile}\n", encoding="utf-8")
+            with mock.patch.object(doc_gate.subprocess, "run") as run, \
+                    mock.patch.object(doc_gate.shutil, "which", return_value="/usr/bin/xelatex"):
+                with self.assertRaisesRegex(doc_gate.GateError, "cover.cls"):
+                    doc_gate.compile_doc(tex, "cover")
+            run.assert_not_called()
 
     def test_cv_uses_untrusted_tectonic(self):
         with tempfile.TemporaryDirectory() as tmp:
