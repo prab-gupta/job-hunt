@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 HARNESS_DIR = ROOT / "tests" / "harness"
-for _path in (ROOT / "tools", ROOT / "scripts", ROOT / "tests", HARNESS_DIR):
+for _path in (ROOT / "tools", ROOT / "scripts", ROOT / "tests", HARNESS_DIR, ROOT):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
