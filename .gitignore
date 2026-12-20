@@ -170,6 +170,9 @@ loop/applications.csv
 # Tracker write lock and row claims. Local only. Never commit them.
 loop/.applications.lock
 loop/.needs-you-claims.json
+# Gate receipts (artifact hashes, form payload hashes) and the acceptance/confirmation ledger.
+loop/.gate-receipts/
+loop/.tracker-receipts.json
 
 # Gmail sync state (message IDs, subjects - personal data)
 gmail_sync/

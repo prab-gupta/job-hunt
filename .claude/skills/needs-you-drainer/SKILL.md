@@ -16,17 +16,17 @@ description: >
 
 Use the `tracker` MCP server when it is connected. `next_needs_you` with your agent name claims the next row you can clear without a human. When you finish the row, `update_row` for notes and blocker, then `release_claim`. Do not set `submitted`. Do not pass `JOBS_ACCOUNT_PASSWORD` or any password into a tool. Read that variable only from the environment.
 
-If the server is not connected, work `docs/needs-you.md` from the top as below, and let `tracker-keeper` write the CSV.
+If no MCP client is connected, call the same tools from a shell: `python3 mcp/tracker-server/server.py call next_needs_you '{"agent": "<name>"}'` (and `update_row`, `release_claim`). Never edit `applications.csv` by hand.
 
 Work `docs/needs-you.md` from the top, end to end, so a `needs_you` row can actually be cleared. That file is a view of `applications.csv` rows with `status=needs_you`, grouped by blocker. Login/account rows you can clear are first. Captcha rows are last. Read the CSV row before you touch the posting. If the CSV status is no longer `needs_you`, skip the view row.
 
 Blocker vocabulary is exactly `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. The server rejects anything else (`awaiting_confirm`, `account_password_unset`, `missing_fact`, `missing_document` and free text are all invalid blockers). The blocker is only the category. The exact missing fact, account condition, or acceptance evidence goes in `notes`. A `login` row in the first section is an ATS account: create it or sign in with the one shared password, verify from Gmail, and continue. A `login` row in the human sign-in section stays `needs_you`; the You line says what the candidate must do. A `captcha` row stays `needs_you`. Do not try it.
 
-Try each row once per pass, then move down. Do not retry the same row in the same pass: after one try, write the result, then `release_claim`. The server will not hand a released row back to you in the same session. Do not reapply a `submitted` or `skipped` row. Never repeatedly reclaim an unresolved row.
+Try each row once per pass, then move down. Do not retry the same row in the same pass: after one try, write the result, then `release_claim`. The server records that attempt in `loop/.needs-you-claims.json` and will not hand the row back to you until the attempt cooldown ends (default 12 h), even after a restart. A claim expires after its TTL (default 1 h); calling `next_needs_you` again while you still work the row renews it. An expired claim counts as your attempt and another agent may take the row. Do not reapply a `submitted` or `skipped` row. Never repeatedly reclaim an unresolved row.
 
-A row whose notes record a parked human question or a missing fact (markers such as `parked`, `needs user`, `question`, `unanswered`) is not drainer work. `next_needs_you` skips it and the view shows a You line for the candidate. When you park a row yourself, start the note with `parked <date>: <exact question or missing fact>` so the queue classifier recognises it.
+A row is parked only when its notes, or a ` | ` segment of them, start with `parked YYYY-MM-DD:` (legacy `parked:`, `parked_question:` and `needs user:` also count). Such a row is not drainer work: `next_needs_you` skips it and the view shows a You line for the candidate. Words such as "question" elsewhere in the notes do not park a row. When you park a row yourself, start the note with `parked <YYYY-MM-DD>: <exact question or missing fact>`.
 
-You do not mark `submitted`. After the ATS accepts an application, keep `status=needs_you`, set blocker `no_confirm`, and put the exact acceptance evidence (application id or the explicit acceptance text, plus the time) in `notes`. Then hand the row to `apply-auditor`. Only that skill sets `submitted`, and only with a real role-specific Gmail confirmation. There is no `confirmed` status.
+You do not mark `submitted`. After the ATS accepts an application, keep `status=needs_you`, set blocker `no_confirm`, and put the exact acceptance evidence (application id or the explicit acceptance text, plus the time) in `notes`. That `update_row` must pass `gate_receipts`: the receipt ids written by `doc_gate` (the compiled CV/letter), `validate_form_payload` (the form you submitted) and `stage_verified_upload` (the staged PDF you uploaded) for this row, plus `accepted_at` (ISO 8601 with timezone) when you know the acceptance time. Without valid receipts the server refuses `no_confirm`; then the row did not go through the gates, so write blocker `other` with what happened. Schema: `mcp/tracker-server/README.md`. Then hand the row to `apply-auditor`. Only that skill sets `submitted`, and only with a real role-specific Gmail confirmation. There is no `confirmed` status.
 
 ## Password
 
@@ -43,8 +43,9 @@ Never write the password, or any other credential, into a git-tracked file, the 
 When the blocker is login or account required on an ATS (Workday and similar email-and-password portals):
 
 1. Create the account, or sign in if it already exists, with `candidate.email` from `config/profile.json` and the one shared password.
-2. Check Gmail the way `AGENTS.md` says: do not ask the candidate. Search for that company's verification or security code, open the verify link or enter the code, then resume the application.
-3. Append a note with no secrets, for example `account created, verified via Gmail 2026-10-02`. Use the real date from the message. Do not record the password, the code, or a reset link.
+2. Check Gmail yourself: do not ask the candidate. Search for that company's verification or security code, open the verify link or enter the code, then resume the application. Search with `search_threads` + `get_thread` (Claude.ai Gmail connector) or `list_messages` + `get_message` (standalone `gmail` MCP server), e.g. query `to:<candidate.email> newer_than:1d "<company>" (code OR verify OR verification)`. The mailbox is `candidate.email` in `config/profile.json`.
+3. Append a note with no secrets, for example `account created, verified via Gmail 2026-10-02`. Use the real date from the message. Do not record the password, the code, or a reset link. A code is single use: type it into the form and drop it. Never save it in `notes`, an answer bank, or `config/profile.json`; the tracker refuses a value that looks like a code.
+4. If the Gmail tools fail, stop that row and leave `needs_you` / `login` with the error in `notes`. Tool missing, `connection refused` or port not listening: the Gmail MCP server is down, reconnect the connector (claude.ai Settings, Connectors, Gmail) or start the standalone server and check its port. Timeout: retry once with a narrower query, then note `gmail timeout <date>`. `401`, `invalid_grant` or expired token: the candidate must re-authorize Gmail OAuth; note `gmail oauth expired <date>`. Never fall back to IMAP or ask the candidate for the code.
 
 Do not create a LinkedIn, Google, or GitHub account. If the only path is "Apply with Google" or "Apply with LinkedIn", leave `needs_you` and write that OAuth step for the candidate.
 
@@ -75,7 +76,7 @@ One browser agent at a time, strictly sequential, reusing one existing tab. Atta
 
 ## Write
 
-Do not commit. With the `tracker` MCP server connected, write through `update_row`; the server takes its own per-operation lock and syncs the three paths and the view. Do not create or delete `loop/.applications.lock` yourself in that mode. Only in the direct-CSV fallback (server not connected): pass the row change to `tracker-keeper`, whose only CSV write is root `applications.csv`, then `sync_tracker.py copy-paths` and `regenerate-view`, under the coordinator's manual lock. Do not add an accounts CSV.
+Do not commit. Write through `update_row` (MCP, or `python3 mcp/tracker-server/server.py call update_row '<json>'` when no MCP client is connected); the server takes its own per-operation lock and syncs the three paths and the view. Never create or delete `loop/.applications.lock`, and never edit the CSV by hand. Do not add an accounts CSV.
 
 ## Do not touch
 

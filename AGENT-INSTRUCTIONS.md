@@ -75,12 +75,13 @@ Never fabricate personal biographical details, credentials, or past employers.
 ### Status contract (single source)
 - Allowed statuses: `needs_you`, `submitted`, `skipped`, `failed`. There is no `confirmed` status.
 - ATS acceptance (application id, explicit acceptance text, or a successful create call) => keep `needs_you` with blocker `no_confirm`, and write the acceptance evidence in `notes`.
-- Only `apply-auditor` writes `submitted`, and only with a real, role-specific Gmail confirmation: `notes` carry `gmail: <subject> @ <time>` and `date_applied` is set from the message. A thanks page, a redirect, or an agent saying "submitted" is not a confirmation. Account-verification mail is not an application confirmation.
+- Only `apply-auditor` writes `submitted`, and only with a real, role-specific Gmail confirmation passed to `update_row` as a structured `email_receipt` (message_id, thread_id, sender, subject, received_at, company, role); the server writes the `gmail:` note and `date_applied`. A typed `gmail:` note is refused. Entering `no_confirm` needs gate receipts from `doc_gate`, `validate_form_payload` and `stage_verified_upload` (`mcp/tracker-server/README.md`). A thanks page, a redirect, or an agent saying "submitted" is not a confirmation. Account-verification mail is not an application confirmation.
 - `needs_you` blockers are only `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. The exact missing fact, account condition, or acceptance evidence goes in `notes`. Never write `awaiting_confirm`, `account_password_unset`, `missing_fact`, `missing_document` or free text as a blocker.
 - Parked human questions (required answer not in this file, anti-AI/own-words questions, missing documents, identity/payment steps, unavailable secure login or browser): keep `needs_you`, start the note with `parked <date>: <exact question or fact>`. These rows are not drainer work and `next_needs_you` skips them.
 - Failure: if the ATS explicitly rejects the attempt use `failed` with the real error. Skip closed or out-of-scope roles with a factual reason.
 - Auditor pass (separate route): `next_needs_you` never returns `no_confirm` rows. After each application batch, `search_rows` with `status=needs_you` and `blocker=no_confirm`, read the acceptance evidence, search Gmail for the role/requisition confirmation within the time window since acceptance, and run `apply-auditor`. If no confirmation exists the row stays `needs_you` / `no_confirm`. Never resubmit a role just because its email is missing.
-- Locking: with the tracker MCP connected, the server owns its per-operation lock (`loop/.applications.lock`); do not create or delete it. The manual lock is for the direct-CSV fallback only.
+- Locking: the tracker server owns its per-operation lock (`loop/.applications.lock`); do not create or delete it. Never edit `applications.csv` by hand: without an MCP client use `python3 mcp/tracker-server/server.py call <tool> '<json>'`.
+- One-time and verification codes are typed into the form and dropped. Never store them in notes, answers, or `config/profile.json`; the tracker refuses them.
 
 ### Source authority
 - `config/profile.json` is the authority for candidate facts and salary; this file is the authority for policy. Older local material under `answers/` or `data/` is historical; where it disagrees, these two win.
@@ -117,7 +118,7 @@ All of these come from `config/profile.json`; none are hardcoded in this file.
 1. Read `config/profile.json` and `applications.csv` row count and last entry.
 2. Ask what's needed: sweep (find new roles), apply (submit to known roles), or both.
 3. For sweeps: dedupe against `applications.csv` before presenting. Do not add a second row for an existing key.
-4. Log every action through the tracker MCP server (or `tracker-keeper` in the direct-CSV fallback).
+4. Log every action through the tracker server (MCP, or `python3 mcp/tracker-server/server.py call <tool> '<json>'`).
 
 ## 7. Personal data stays local
 

@@ -15,7 +15,7 @@ You own `applications.csv` and the generated view `docs/needs-you.md`. No other 
 
 Use the `tracker` MCP server when it is connected. Call `sync_paths` and `regenerate_needs_you` instead of copying files by hand. `add_row` and `update_row` already sync the three paths. You are still the only agent that commits git. The server does not commit. Do not pass a password into any tool.
 
-If the server is not connected, follow the CSV procedure below: edit the root file, then `sync_tracker.py copy-paths` and `regenerate-view`.
+If no MCP client is connected, call the same validated tools from a shell: `python3 mcp/tracker-server/server.py call <tool> '<json>'`. Never hand-edit `applications.csv`; that path skipped every status and receipt check and is retired.
 
 `data/csvs/applications.csv` and `loop/applications.csv` are byte copies of the root file. Write the root file, then copy those bytes onto the other two. Use `.claude/skills/tracker-keeper/sync_tracker.py`.
 
@@ -58,7 +58,7 @@ Never add a second row for an existing key. Before saving, merge rows that share
 
 `needs_you` blockers use this vocabulary only: `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. `login` covers an ATS account or sign-in. Keep the old blocker text, and the exact missing fact or condition, in `notes` when you replace it. An ATS-accepted application awaiting email is `needs_you` + `no_confirm`. Do not mark a row `skipped` as closed or expired unless that row's own `notes` or `blocker` says the posting is closed, not accepting, or gives a deadline that has passed. Do not guess. A login or account-creation gate is `needs_you` / `login`, not `skipped`.
 
-On a live apply, only `apply-auditor` sets `submitted`, and only after a Gmail application confirmation (`audit_confirm`). A thanks page stays `needs_you`. If that mail is missing, the auditor sets `needs_you` with blocker `no_confirm` (`audit_missing`). The status map above is for incoming labels on a new row. It does not promote a `needs_you` row to `submitted`.
+On a live apply, only `apply-auditor` sets `submitted`, and only through `update_row` with a structured Gmail `email_receipt` on a `needs_you` / `no_confirm` row (the server refuses anything else, including `add_row` with `submitted`). A thanks page stays `needs_you`. If that mail is missing, the row stays `needs_you` / `no_confirm`. Entering `no_confirm` needs gate receipts (see `mcp/tracker-server/README.md`). The status map above is for incoming labels on a new row. It does not promote a `needs_you` row to `submitted`.
 
 Never write `JOBS_ACCOUNT_PASSWORD`, any other password, a verification code, or a reset link into the CSV, `notes`, `blocker`, or `docs/needs-you.md`. Account creation is logged as one fact line in `notes`, such as `account created, verified via Gmail 2026-10-02`. Do not add an accounts CSV. The same environment variable is reused for every portal. Do not store a generated per-account password.
 
@@ -66,12 +66,11 @@ Leave `salary_or_rate` blank unless the posting or the submitted form stated a f
 
 ## Write
 
-With the MCP server connected, the server owns its per-operation lock; do not create `loop/.applications.lock` yourself. Only in the direct-CSV fallback, hold `loop/.applications.lock` (see `coordinator`) before writing. No other agent edits the CSV during the write.
+Row changes go through `add_row` / `update_row` (MCP or `python3 mcp/tracker-server/server.py call <tool> '<json>'`). The server and the `sync_tracker.py` maintenance commands take `loop/.applications.lock` themselves (stale dead-PID or aged locks are cleared automatically); never create or delete it.
 
-1. Edit root `applications.csv` only, with the `csv` module, UTF-8, the header above.
-2. Run `python3 .claude/skills/tracker-keeper/sync_tracker.py copy-paths`.
-3. Run `python3 .claude/skills/tracker-keeper/sync_tracker.py regenerate-view`.
-4. Run `check` again. Report row counts per status.
+1. Write rows with `add_row` / `update_row`. They sync the three paths and the view.
+2. For bulk repair, run `python3 .claude/skills/tracker-keeper/sync_tracker.py streamline` (it takes the lock, merges, copies, regenerates).
+3. Run `check` again. Report row counts per status.
 
 `docs/needs-you.md` is a view of `status=needs_you`, grouped by blocker type. Login/account rows the drainer can clear are first. Captcha rows are last. The You column is one line for the candidate only where a human must act. Do not edit the view by hand. Do not treat it as a database. Regenerate it with `sync_tracker.py regenerate-view` after every CSV write. `streamline` merges duplicate keys, reclassifies blockers, copies the three CSV paths, and regenerates the view.
 

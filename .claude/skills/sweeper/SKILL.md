@@ -14,7 +14,7 @@ Find new roles. Do not open an application form and do not submit.
 
 Use the `tracker` MCP server when it is connected. `search_rows` before you add anything. `add_row` rejects a duplicate normalized key. Do not pass a password into any tool.
 
-If the server is not connected, read `applications.csv` and dedupe with `dedupe_key` as below, then hand new rows to `tracker-keeper`.
+If no MCP client is connected, call the same tools from a shell (`python3 mcp/tracker-server/server.py call <tool> '<json>'`). Never edit `applications.csv` by hand.
 
 ## Read first
 
@@ -44,7 +44,7 @@ Fill every column. `date_added` is the day you add the row. Leave `date_applied`
 
 Do not commit. Pass the new rows to `tracker-keeper`, which is the only writer that updates the three CSV paths, regenerates `docs/needs-you.md`, and commits.
 
-With the MCP server connected it owns its lock; do not touch `loop/.applications.lock`. In the direct-CSV fallback, do not edit the CSV while another agent holds it. If you must write before the keeper runs, write root `applications.csv` and then run `sync_tracker.py copy-paths` and `regenerate-view`. No other tracker file.
+New rows go in through `add_row` (MCP or `python3 mcp/tracker-server/server.py call <tool> '<json>'`), which dedupes and syncs. The server owns `loop/.applications.lock`; never touch it. No other tracker file.
 
 ## Do not touch
 

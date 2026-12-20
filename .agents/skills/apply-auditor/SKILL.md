@@ -11,9 +11,9 @@ description: >
 
 ## Access
 
-Use the `tracker` MCP server when it is connected. You are the only caller that may set `submitted`. Call `update_row` with `actor` `apply-auditor`, `notes` containing `gmail: <subject> @ <time>`, and `date_applied` set from that message. If the mail is missing, set `needs_you` and blocker `no_confirm` with the same actor. Do not pass a password into a tool.
+Use the `tracker` MCP server when it is connected. You are the only caller that may set `submitted`. Call `update_row` with `actor` `apply-auditor`, `status` `submitted`, and a structured `email_receipt` built from the Gmail message (see Gmail below). The server checks the receipt, then writes the `gmail: <subject> @ <time> [message_id=... thread_id=...]` note, `date_applied`, and clears `blocker` itself. A `gmail:` line typed into `notes` is not a receipt and is refused. If the mail is missing, leave the row at `needs_you` / `no_confirm` and add a note. Do not pass a password or a verification code into a tool.
 
-If the server is not connected, find the row in `applications.csv` and hand the same change to `tracker-keeper`.
+If no MCP client is connected, call the same tool from a shell: `python3 mcp/tracker-server/server.py call update_row '<json>'`. Never edit `applications.csv` by hand.
 
 ## Retrieval route for `no_confirm` rows
 
@@ -29,9 +29,42 @@ You are the only skill that sets `submitted`. Set it only when the Gmail confirm
 
 ## Gmail
 
-Search the connected Gmail account (the address in `CANDIDATE_EMAIL` in `.env`) with `search_threads`. This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
+The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present; `CANDIDATE_EMAIL` in `config/.env` is the legacy fallback). This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
 
-`to:$CANDIDATE_EMAIL newer_than:14d "<company>" (application OR applied OR thank OR received OR candidature)`
+`to:<candidate email> newer_than:14d "<company>" (application OR applied OR thank OR received OR candidature)`
+
+### Gmail tools: same job, two naming schemes
+
+Gmail MCP servers name their tools differently. Use whichever set is connected; they are the same two steps.
+
+| Step | Claude.ai Gmail connector (`mcp__claude_ai_Gmail__*`) | Standalone `gmail` MCP server (`call_mcp_tool(ServerName="gmail", ...)`) |
+| --- | --- | --- |
+| Search | `search_threads` with `query`, `pageSize` | `list_messages` with `q`, `maxResults` |
+| Read | `get_thread` with `messageFormat: FULL_CONTENT` | `get_message` with the message `id` (format `full`) |
+
+Map the message you read onto `email_receipt`. Do not retype or guess any of these values:
+
+| `email_receipt` | From the message |
+| --- | --- |
+| `message_id` | message `id` |
+| `thread_id` | `threadId` |
+| `sender` | `From` header, with the address |
+| `subject` | `Subject` header |
+| `received_at` | `internalDate` (epoch ms) as ISO 8601 UTC, e.g. `2026-10-02T12:00:00+00:00` |
+| `company`, `role` | the tracker row's `company` and `role` |
+| `snippet` | the body line that names the role or requisition (needed when the subject does not name the role) |
+
+The server refuses the receipt when the mail predates the recorded ATS acceptance, the company is not in the sender or subject, the role is not in the subject or snippet, or the same `message_id` already confirmed another row. Each refusal means: not this application's confirmation, leave `no_confirm`.
+
+### When Gmail tools fail
+
+Report the exact error to the candidate and leave the row at `needs_you` / `no_confirm`. Never fall back to IMAP, a browser login to Gmail, or asking the candidate for the mail contents, and never mark `submitted` without the receipt.
+
+| Error | Remediation |
+| --- | --- |
+| Tool missing, `connection refused`, or the server's port not listening | The Gmail MCP server is not running. Claude Code: reconnect the Gmail connector (claude.ai Settings, Connectors, Gmail) and restart the session. Standalone server: start it and check the host/port in the MCP config. Add note `gmail unavailable: <error> <date>`. |
+| Timeout | Retry once with a narrower query (company + `newer_than:7d`) and a page size of 10. If it still times out, add note `gmail timeout <date>`. |
+| `401`, `invalid_grant`, token expired or revoked | OAuth needs the candidate: re-authorize the Gmail connector or rerun the server's OAuth login. Add note `gmail oauth expired <date>`. |
 
 Read the matching message. A confirmation is role-specific mail: its subject or body is about this application, this role, or this requisition. An unrelated message that merely contains the company name is not a confirmation. An account-verification mail is not an application confirmation. If the match is ambiguous, treat it as missing.
 
@@ -39,14 +72,14 @@ Read the matching message. A confirmation is role-specific mail: its subject or 
 
 | Mail | CSV |
 | --- | --- |
-| Application confirmation present | Set `status=submitted`. Set `date_applied` from the message date. Append `gmail: <subject> @ <message time>` to `notes`. Copy the subject and time from the message. Clear `blocker`. |
+| Application confirmation present | `update_row` with `status=submitted`, `actor=apply-auditor` and the `email_receipt`. The server writes the gmail note, `date_applied` and clears `blocker`. |
 | Not present, or ambiguous | Set `status=needs_you` and `blocker=no_confirm`. In `notes`, say that Gmail had no application confirmation for this company. |
 
 Do not invent a subject, a timestamp, or a salary. Do not mark `submitted` because a thanks page was visible. Do not write a password or a verification code into `notes`.
 
 ## Write
 
-Do not commit. Pass the row to `tracker-keeper` with operation `audit_confirm` or `audit_missing`. The keeper writes root `applications.csv`, copies it to `data/csvs/applications.csv` and `loop/applications.csv`, regenerates `docs/needs-you.md`, and commits. With the MCP server connected it owns the lock; do not touch `loop/.applications.lock`. Only in the direct-CSV fallback, do not edit the CSV while another agent holds it.
+Do not commit. Write only through `update_row` (MCP or the `server.py call` CLI). The server syncs the three CSV paths, regenerates `docs/needs-you.md`, and owns `loop/.applications.lock`; never create or delete that file. `tracker-keeper` commits.
 
 ## Do not touch
 

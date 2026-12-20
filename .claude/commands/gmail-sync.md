@@ -10,7 +10,23 @@ Follow these steps **in order**.
 
 ## Step 0: Prerequisites
 
-Confirm the Gmail MCP tools (`mcp__claude_ai_Gmail__*`) are available. If not, tell the user to connect the Gmail integration (claude.ai Settings → Connectors → Gmail) and stop - do not attempt this via Bash, IMAP, or any other channel.
+Confirm a Gmail MCP server is available. Two naming schemes exist; they are the same steps, and this command uses the connector names below:
+
+| Step | Claude.ai Gmail connector (`mcp__claude_ai_Gmail__*`) | Standalone `gmail` MCP server (`call_mcp_tool(ServerName="gmail", ...)`) |
+|---|---|---|
+| Search | `search_threads` (`query`, `pageSize`, `pageToken`) | `list_messages` (`q`, `maxResults`, `pageToken`) |
+| Read | `get_thread` (`messageFormat: FULL_CONTENT`) | `get_message` (message `id`, format `full`) |
+| Labels | `list_labels` | `list_labels` |
+
+The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present). Message `id`, `threadId`, `From`, `Subject` and `internalDate` (epoch ms, convert to ISO 8601 UTC) are the fields any tracker write cites.
+
+If no Gmail tools are available, or a call fails, report the exact error and stop - do not attempt this via Bash, IMAP, a browser login, or any other channel:
+
+- Tools missing, `connection refused`, or the server's port not listening: the Gmail MCP server is not running. Reconnect the Gmail integration (claude.ai Settings → Connectors → Gmail) and restart the session, or start the standalone server and check the host/port in the MCP config.
+- Timeout: retry once with a narrower window (`newer_than:7d`) and a smaller page size; if it still times out, stop and say so.
+- `401`, `invalid_grant`, or an expired/revoked token: OAuth needs the user to re-authorize the Gmail connector (or rerun the standalone server's OAuth login).
+
+Never copy a one-time or verification code from an email into the tracker, `outcome.md`, or any answer file.
 
 ---
 
