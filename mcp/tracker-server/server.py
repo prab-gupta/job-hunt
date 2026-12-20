@@ -13,7 +13,9 @@ import json
 import os
 import re
 import sys
+import traceback
 from datetime import datetime, timezone
+from email.utils import parseaddr
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -65,6 +67,19 @@ HEX64_RE = re.compile(r"[0-9a-f]{64}")
 EMAIL_FIELDS = ("message_id", "thread_id", "sender", "subject", "received_at", "company", "role")
 MAIL_ID_RE = re.compile(r"[A-Za-z0-9<>@._+=-]{6,200}")
 SENDER_RE = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
+# Confirmation senders (see README "Email receipt"). Matched on the registrable suffix:
+# the sender domain equals the entry or ends with "." + entry.
+FREE_MAIL_DOMAINS = (
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+    "me.com", "proton.me", "protonmail.com", "aol.com",
+)
+ATS_DOMAINS = (
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "myworkday.com", "myworkdayjobs.com",
+    "smartrecruiters.com", "recruitee.com", "teamtailor.com", "bamboohr.com", "jobvite.com", "icims.com",
+    "successfactors.com", "successfactors.eu", "personio.de", "personio.com", "breezy.hr", "welcomekit.co",
+    "welcometothejungle.com",
+)
+RECEIPT_KINDS = ("cv", "cover")
 COMPANY_SUFFIXES = {
     "inc", "ltd", "llc", "gmbh", "srl", "spa", "sa", "ag", "bv", "nv", "plc", "corp",
     "corporation", "group", "limited", "as", "aps", "ab", "oy", "co", "company",
@@ -122,10 +137,7 @@ def _parse_ts(value: object) -> datetime | None:
 
 
 def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    tracker.atomic_write(path, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
 
 
 def _key_str(row: dict) -> str:
@@ -156,9 +168,7 @@ def sync_paths(root: Path | None = None) -> dict:
         raise TrackerError("applications.csv is missing")
     data = source.read_bytes()
     for rel in CSV_REL[1:]:
-        dest = root / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(data)
+        tracker.atomic_write(root / rel, data)
     hashes = {str(rel): _sha256(root / rel) for rel in CSV_REL}
     if len(set(hashes.values())) != 1:
         raise TrackerError(f"sha256 mismatch after copy: {hashes}")
@@ -169,9 +179,7 @@ def regenerate_needs_you(root: Path | None = None) -> dict:
     root = root or repo_root()
     rows = _read_rows(root)
     text = tracker.render_view(rows)
-    path = root / tracker.VIEW_REL
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    tracker.atomic_write(root / tracker.VIEW_REL, text.encode("utf-8"))
     count = sum(1 for row in rows if row.get("status") == "needs_you")
     return {"path": str(tracker.VIEW_REL), "needs_you": count}
 
@@ -299,16 +307,20 @@ def _load_claims_doc(root: Path) -> dict:
     path = root / CLAIMS_REL
     if not path.is_file():
         return {"claims": [], "attempts": []}
+    unreadable = (
+        f"{CLAIMS_REL} is corrupt (not a JSON object with claims/attempts lists). It holds only "
+        "claims and attempts, no applications: fix it or delete it and retry"
+    )
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise TrackerError("claims file is unreadable") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise TrackerError(unreadable) from exc
     if not isinstance(data, dict):
-        raise TrackerError("claims file is unreadable")
+        raise TrackerError(unreadable)
     for key in ("claims", "attempts"):
         data.setdefault(key, [])
         if not isinstance(data[key], list):
-            raise TrackerError("claims file is unreadable")
+            raise TrackerError(unreadable)
     return data
 
 
@@ -469,8 +481,11 @@ def _inside(root: Path, rel: object) -> Path:
     return path
 
 
-def _verify_gate_receipts(root: Path, row: dict, receipt_ids: object) -> datetime:
+def _verify_gate_receipts(root: Path, row: dict, receipt_ids: object, cover_required: bool = False) -> datetime:
     """Check doc_gate + validate_form_payload + stage_verified_upload receipts for this row.
+
+    doc_gate / stage_verified_upload receipts may carry `kind` ('cv' | 'cover'); no kind
+    means cv (legacy). A cv must be gated and staged; a cover only when cover_required.
 
     Returns the newest receipt created_at. Raises TrackerError on any gap.
     """
@@ -517,6 +532,11 @@ def _verify_gate_receipts(root: Path, row: dict, receipt_ids: object) -> datetim
             artifact = _inside(root, body.get("artifact_path"))
             if not artifact.is_file() or tracker.sha256(artifact) != sha:
                 raise TrackerError(f"gate receipt {rid[:12]} ({gate}): artifact changed since the gate ran")
+        if gate in ("doc_gate", "stage_verified_upload"):
+            kind = body.get("kind", "cv")
+            if kind not in RECEIPT_KINDS:
+                raise TrackerError(f"gate receipt {rid[:12]} ({gate}) kind must be one of {RECEIPT_KINDS}")
+            body["kind"] = kind
         found.setdefault(gate, []).append(body)
         newest = created if newest is None or created > newest else newest
     missing = [gate for gate in REQUIRED_GATES if gate not in found]
@@ -525,6 +545,13 @@ def _verify_gate_receipts(root: Path, row: dict, receipt_ids: object) -> datetim
     gated = {body["artifact_sha256"] for body in found["doc_gate"]}
     if any(body["artifact_sha256"] not in gated for body in found["stage_verified_upload"]):
         raise TrackerError("the staged upload is not a document that passed doc_gate")
+    for kind in ("cv", "cover") if cover_required else ("cv",):
+        kind_gated = {body["artifact_sha256"] for body in found["doc_gate"] if body["kind"] == kind}
+        if not kind_gated:
+            raise TrackerError(f"no_confirm needs a doc_gate receipt of kind {kind!r}")
+        if not any(body["artifact_sha256"] in kind_gated and body["kind"] == kind
+                   for body in found["stage_verified_upload"]):
+            raise TrackerError(f"no_confirm needs a stage_verified_upload of the gated {kind}")
     assert newest is not None
     return newest
 
@@ -532,7 +559,11 @@ def _verify_gate_receipts(root: Path, row: dict, receipt_ids: object) -> datetim
 def _accepted_at(value: str, newest_receipt: datetime) -> datetime:
     """ATS acceptance time: caller-supplied (never before the gates ran, never in the future) or now."""
     now = _now()
-    if not (value or "").strip():
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise TrackerError("accepted_at must be an ISO 8601 string with a timezone")
+    if not value.strip():
         return now
     parsed = _parse_ts(value)
     if parsed is None:
@@ -553,6 +584,27 @@ def _company_token(company: str) -> str:
     return "".join(words)
 
 
+def _domain_in(domain: str, suffixes: tuple[str, ...]) -> bool:
+    return any(domain == entry or domain.endswith("." + entry) for entry in suffixes)
+
+
+def _check_sender(sender: str, token: str) -> None:
+    """#974: the From address must be the company's own domain or a known ATS notifier."""
+    _name, address = parseaddr(sender)
+    if address.count("@") != 1:
+        raise TrackerError("email_receipt sender must contain exactly one sender address")
+    domain = address.rsplit("@", 1)[1].strip().lower().rstrip(".")
+    if not SENDER_RE.fullmatch(address) or "." not in domain:
+        raise TrackerError("email_receipt sender must contain the sender address")
+    if _domain_in(domain, FREE_MAIL_DOMAINS):
+        raise TrackerError(f"the confirmation came from free-mail domain {domain}; it is not the company or its ATS")
+    labels = [_squash(label) for label in domain.split(".")[:-1]]
+    if token not in labels and not _domain_in(domain, ATS_DOMAINS):
+        raise TrackerError(
+            f"sender domain {domain} is neither the company's domain nor a known ATS domain; treat as missing"
+        )
+
+
 def _verify_email_receipt(row: dict, receipt: object, accepted: datetime, ledger: dict) -> dict:
     if not isinstance(receipt, dict):
         raise TrackerError(
@@ -566,8 +618,6 @@ def _verify_email_receipt(row: dict, receipt: object, accepted: datetime, ledger
     snippet = receipt.get("snippet") if isinstance(receipt.get("snippet"), str) else ""
     if not MAIL_ID_RE.fullmatch(clean["message_id"]) or not MAIL_ID_RE.fullmatch(clean["thread_id"]):
         raise TrackerError("email_receipt message_id/thread_id must be the mail provider ids")
-    if not SENDER_RE.search(clean["sender"]):
-        raise TrackerError("email_receipt sender must contain the sender address")
     received = _parse_ts(clean["received_at"])
     if received is None:
         raise TrackerError("email_receipt received_at must be ISO 8601 with a timezone")
@@ -582,6 +632,7 @@ def _verify_email_receipt(row: dict, receipt: object, accepted: datetime, ledger
     token = _company_token(row.get("company", ""))
     if not token or token not in _squash(clean["subject"] + " " + clean["sender"]):
         raise TrackerError("the company does not appear in the email sender or subject")
+    _check_sender(clean["sender"], token)
     role = tracker.collapse(row.get("role", ""))
     if role not in tracker.collapse(clean["subject"] + " " + snippet):
         raise TrackerError("the role does not appear in the email subject or snippet; treat as missing")
@@ -608,8 +659,10 @@ def _find_row(rows: list[dict], match_url: str, match_company: str, match_role: 
     return matches[0]
 
 
-def _record_acceptance(root: Path, row: dict, receipt_ids: object, accepted_at: str) -> tuple[str, dict]:
-    newest = _verify_gate_receipts(root, row, receipt_ids)
+def _record_acceptance(
+    root: Path, row: dict, receipt_ids: object, accepted_at: str, cover_required: bool = False
+) -> tuple[str, dict]:
+    newest = _verify_gate_receipts(root, row, receipt_ids, cover_required)
     accepted = _accepted_at(accepted_at, newest)
     return _key_str(row), {"accepted_at": accepted.isoformat(), "receipts": list(receipt_ids)}
 
@@ -620,6 +673,7 @@ def add_row(
     root: Path | None = None,
     gate_receipts: list | None = None,
     accepted_at: str = "",
+    cover_letter_required: bool = False,
 ) -> dict:
     root = root or repo_root()
     raw = dict(raw)
@@ -642,7 +696,7 @@ def add_row(
                 )
         acceptance = None
         if row["status"] == "needs_you" and row["blocker"].strip() == "no_confirm":
-            acceptance = _record_acceptance(root, row, gate_receipts, accepted_at)
+            acceptance = _record_acceptance(root, row, gate_receipts, accepted_at, cover_letter_required is True)
         rows.append(row)
         _write_root(root, rows)
         hashes = sync_paths(root)
@@ -673,6 +727,7 @@ def update_row(
     gate_receipts: list | None = None,
     accepted_at: str = "",
     email_receipt: dict | None = None,
+    cover_letter_required: bool = False,
 ) -> dict:
     root = root or repo_root()
     patch = dict(patch or {})
@@ -729,7 +784,9 @@ def update_row(
             _reject_secrets(updated)
             ledger["confirmations"][mail["message_id"]] = _key_str(current)
         elif email_receipt is not None:
-            raise TrackerError("email_receipt is only accepted when apply-auditor sets submitted")
+            raise TrackerError(
+                "email_receipt applies only to the needs_you/no_confirm -> submitted transition (actor apply-auditor)"
+            )
         entering_no_confirm = (
             new_status == "needs_you"
             and updated.get("blocker", "").strip() == "no_confirm"
@@ -741,7 +798,7 @@ def update_row(
             )
         )
         if entering_no_confirm:
-            acceptance = _record_acceptance(root, updated, gate_receipts, accepted_at)
+            acceptance = _record_acceptance(root, updated, gate_receipts, accepted_at, cover_letter_required is True)
         for other_index, other in enumerate(rows):
             if other_index != index and tracker.dedupe_key(other) == new_key:
                 raise TrackerError("update would duplicate an existing key")
@@ -828,7 +885,8 @@ TOOLS = [
             "Add one row. Validates columns and status. Rejects a duplicate normalized key "
             "(lowercase URL, fragment and tracking/language params removed, job-identifying params such as gh_jid kept, trailing slash stripped). "
             "submitted is always rejected here. needs_you with blocker no_confirm requires "
-            "gate_receipts (doc_gate, validate_form_payload, stage_verified_upload). "
+            "gate_receipts (doc_gate, validate_form_payload, stage_verified_upload) with a gated and "
+            "staged cv; cover_letter_required=true also requires a gated and staged cover. "
             "Notes must not contain one-time/verification codes."
         ),
         "inputSchema": {
@@ -848,6 +906,7 @@ TOOLS = [
                 "actor": {"type": "string"},
                 "gate_receipts": {"type": "array", "items": {"type": "string"}},
                 "accepted_at": {"type": "string"},
+                "cover_letter_required": {"type": "boolean"},
             },
             "required": ["status"],
             "additionalProperties": False,
@@ -859,10 +918,12 @@ TOOLS = [
             "Update one row by match_url or match_company plus match_role. "
             "Status transitions are validated. Moving into needs_you/no_confirm (ATS accepted) "
             "requires gate_receipts (sha256 ids of doc_gate, validate_form_payload and "
-            "stage_verified_upload receipts for this row) and optional accepted_at. "
+            "stage_verified_upload receipts for this row, including a gated and staged cv; "
+            "cover_letter_required=true also requires a cover) and optional accepted_at. "
             "submitted is only set by actor apply-auditor on a needs_you/no_confirm row with a "
             "structured email_receipt (message_id, thread_id, sender, subject, received_at >= "
-            "accepted_at, company, role, optional snippet); a gmail: note is not accepted. "
+            "accepted_at, company, role, optional snippet) from the company's own domain or a known "
+            "ATS domain (free mail refused); a gmail: note is not accepted. "
             "The server writes the gmail note, date_applied and clears blocker. "
             "A skipped or failed row cannot be submitted. One-time codes are refused."
         ),
@@ -886,6 +947,7 @@ TOOLS = [
                 "actor": {"type": "string"},
                 "gate_receipts": {"type": "array", "items": {"type": "string"}},
                 "accepted_at": {"type": "string"},
+                "cover_letter_required": {"type": "boolean"},
                 "email_receipt": {
                     "type": "object",
                     "properties": {
@@ -923,6 +985,8 @@ TOOLS = [
 
 def _call_tool(name: str, arguments: dict) -> dict:
     arguments = arguments or {}
+    if not isinstance(arguments, dict):
+        raise TrackerError("arguments must be a JSON object")
     _reject_secrets(arguments)
     if name == "stats":
         return stats()
@@ -941,7 +1005,7 @@ def _call_tool(name: str, arguments: dict) -> dict:
         )
     if name == "release_claim":
         return release_claim(arguments.get("agent", ""), arguments.get("claim_id", ""))
-    receipt_args = {"gate_receipts", "accepted_at", "email_receipt"}
+    receipt_args = {"gate_receipts", "accepted_at", "email_receipt", "cover_letter_required"}
     if name == "add_row":
         raw = {key: value for key, value in arguments.items() if key not in receipt_args}
         return add_row(
@@ -949,6 +1013,7 @@ def _call_tool(name: str, arguments: dict) -> dict:
             arguments.get("actor", ""),
             gate_receipts=arguments.get("gate_receipts"),
             accepted_at=arguments.get("accepted_at", ""),
+            cover_letter_required=arguments.get("cover_letter_required") is True,
         )
     if name == "update_row":
         patch = {
@@ -965,6 +1030,7 @@ def _call_tool(name: str, arguments: dict) -> dict:
             gate_receipts=arguments.get("gate_receipts"),
             accepted_at=arguments.get("accepted_at", ""),
             email_receipt=arguments.get("email_receipt"),
+            cover_letter_required=arguments.get("cover_letter_required") is True,
         )
     if name == "regenerate_needs_you":
         with tracker_lock(repo_root()):
@@ -976,6 +1042,8 @@ def _call_tool(name: str, arguments: dict) -> dict:
 
 
 def _handle(message: dict) -> dict | None:
+    if not isinstance(message, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
     method = message.get("method")
     msg_id = message.get("id")
     if method == "notifications/initialized":
@@ -988,7 +1056,7 @@ def _handle(message: dict) -> dict | None:
             "result": {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "tracker", "version": "1.0.0"},
+                "serverInfo": {"name": "tracker", "version": "2.0.0"},
             },
         }
     if method == "ping":
@@ -997,11 +1065,17 @@ def _handle(message: dict) -> dict | None:
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
         params = message.get("params") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32602, "message": "params must be an object"}}
         try:
             result = _call_tool(params.get("name", ""), params.get("arguments") or {})
             payload = {"content": [{"type": "text", "text": json.dumps(result)}], "isError": False}
         except TrackerError as exc:
             payload = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
+        except Exception as exc:  # a bad argument or IO error refuses this call, never the server
+            traceback.print_exc(file=sys.stderr)
+            text = f"refused: internal error ({type(exc).__name__}); nothing was written by this call"
+            payload = {"content": [{"type": "text", "text": text}], "isError": True}
         return {"jsonrpc": "2.0", "id": msg_id, "result": payload}
     if msg_id is None:
         return None
@@ -1033,6 +1107,9 @@ def cli_call(argv: list[str]) -> int:
     except TrackerError as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
+    except Exception as exc:
+        print(f"refused: internal error ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return 1
     print(json.dumps(result, indent=2))
     return 0
 
@@ -1048,7 +1125,13 @@ def main(argv: list[str] | None = None) -> int:
             message = json.loads(line)
         except json.JSONDecodeError:
             continue
-        response = _handle(message)
+        try:
+            response = _handle(message)
+        except Exception as exc:  # one bad message cannot end the server
+            traceback.print_exc(file=sys.stderr)
+            msg_id = message.get("id") if isinstance(message, dict) else None
+            response = {"jsonrpc": "2.0", "id": msg_id,
+                        "error": {"code": -32603, "message": f"internal error ({type(exc).__name__})"}}
         if response is not None:
             sys.stdout.write(json.dumps(response) + "\n")
             sys.stdout.flush()

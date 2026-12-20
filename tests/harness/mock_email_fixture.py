@@ -3,8 +3,8 @@
 Messages mirror what the apply-auditor reads from Gmail (id, threadId, From, Subject,
 internalDate as UTC ISO, snippet). `to_email_receipt` maps one onto the tracker's
 structured `email_receipt` (mcp/tracker-server/README.md). `sender_verified` is the
-#974 rule: a message counts only when the sender's address domain belongs to the
-company or its ATS. `fixture_kind` labels a message for harness assertions only; the
+#974 rule the harness uses to pick the OTP mail; the tracker server enforces the same
+rule on confirmations itself, so every confirmation is sent to it unfiltered. `fixture_kind` labels a message for harness assertions only; the
 audit never reads it.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ def confirmation_emails(company: str, role: str, domain: str, accepted: datetime
     after = accepted + timedelta(seconds=1)
     slug = re.sub(r"[^a-z0-9]", "", company.lower())
     return [
-        # Look-alike domain: sender check (#974) refuses it before the tracker sees it.
+        # Look-alike domain: the tracker's sender check (#974) refuses it.
         message("spoof_domain", f"{company} Careers <jobs@{slug}-careers.example.net>",
                 f"{company}: application received for {role}", after, f"Thanks for applying to {role}."),
         # Right sender, but sent before the ATS accepted this application.

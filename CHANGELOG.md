@@ -62,6 +62,16 @@ per-file diff commands.
   "Compile example CV and cover letter" to two leg-suffixed names, so a branch-protection
   rule requiring the old name needs updating once.
 
+### Changed
+
+- **Tracker MCP server 2.0.0 (breaking `no_confirm` / `submitted` contract)** - a confirmation
+  `email_receipt` must come from the company's own domain (company token equals a domain label)
+  or a listed ATS notification domain (registrable-suffix match); free-mail senders and a
+  company named only in the subject are refused. A `no_confirm` bundle must include a gated
+  and staged `cv` (receipt `kind`, missing = `cv`); `cover_letter_required: true` also requires
+  a `cover`. A bad message or unexpected tool error no longer ends the stdio server, tracker
+  files are written atomically, and the lock is released only by its own holder (token).
+
 ### Fixed
 
 - **`salary_lookup.py` never stripped the dotted "A.M.B.A." legal suffix** (#356) - the

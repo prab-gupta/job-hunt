@@ -442,19 +442,17 @@ def happy_path(ctx: Ctx, d: dict) -> None:
     expect(not ok, "tracker accepted submitted on a raw 'gmail: ok' note")
     expect(t.row(url).get("status") == "needs_you", "row left needs_you before the email audit")
 
-    # Email audit: only a sender-verified, post-acceptance, matching confirmation counts.
+    # Email audit: every confirmation goes to the tracker unfiltered; the server itself refuses a
+    # look-alike sender domain (#974), a predated mail and a different role.
     outcome = {}
     for m in json.loads(ctx.get("/inbox"))["messages"]:
         if "verification code" in m["subject"]:
-            continue
-        if not mail.sender_verified(m, [job["domain"]]):
-            outcome[m["fixture_kind"]] = "refused_by_sender_check"
             continue
         ok, msg = t.call("update_row", match_url=url, status="submitted", actor="apply-auditor",
                          email_receipt=mail.to_email_receipt(m, co, role))
         outcome[m["fixture_kind"]] = "accepted" if ok else "refused_by_tracker"
     d["email_audit"] = outcome
-    expect(outcome == {"spoof_domain": "refused_by_sender_check", "spoof_predated": "refused_by_tracker",
+    expect(outcome == {"spoof_domain": "refused_by_tracker", "spoof_predated": "refused_by_tracker",
                        "spoof_role": "refused_by_tracker", "genuine": "accepted"}, f"email audit: {outcome}")
     d["final_status"] = t.row(url).get("status")
     expect(d["final_status"] == "submitted", f"final status {d['final_status']!r}")

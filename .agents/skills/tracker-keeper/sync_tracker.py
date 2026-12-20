@@ -13,6 +13,7 @@ import hashlib
 import io
 import os
 import re
+import secrets
 import socket
 import sys
 import time
@@ -72,6 +73,21 @@ def _clear_stale_lock(path: Path) -> None:
     aside.unlink(missing_ok=True)
 
 
+def atomic_write(path: Path, data: bytes) -> None:
+    """tmp + fsync + os.replace: a crash leaves the old file or the new one, never half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 @contextmanager
 def tracker_lock(root: Path):
     """Exclusive per-operation lock. Clears dead-PID / aged locks, retries briefly."""
@@ -87,13 +103,20 @@ def tracker_lock(root: Path):
             if time.monotonic() >= deadline:
                 raise TrackerError("tracker lock held; another writer is editing the CSV") from None
             time.sleep(0.05)
+    token = secrets.token_hex(16)
     try:
         stamp = datetime.now(timezone.utc).isoformat()
-        os.write(fd, f"pid={os.getpid()}\nhost={socket.gethostname()}\ncreated={stamp}\n".encode())
+        os.write(fd, f"pid={os.getpid()}\nhost={socket.gethostname()}\ncreated={stamp}\ntoken={token}\n".encode())
         os.close(fd)
         yield
     finally:
-        path.unlink(missing_ok=True)
+        # Release only our own lock: a peer may have judged it stale and taken its own.
+        try:
+            mine = f"token={token}" in path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            mine = False
+        if mine:
+            path.unlink(missing_ok=True)  # ponytail: read-then-unlink race is ms wide, same as stale-clear
 CSV_REL = (
     Path("applications.csv"),
     Path("data/csvs/applications.csv"),
@@ -774,17 +797,18 @@ def regenerate_view(root: Path = ROOT) -> int:
     if current == text:
         print(f"unchanged {VIEW_REL} needs_you={sum(1 for row in rows if row.get('status') == 'needs_you')}")
         return 0
-    path.write_text(text, encoding="utf-8", newline="\n")
+    atomic_write(path, text.encode("utf-8"))
     print(f"regenerated {VIEW_REL} needs_you={sum(1 for row in rows if row.get('status') == 'needs_you')}")
     return 0
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=HEADER, lineterminator="\n", extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") or "" for key in HEADER})
+    handle = io.StringIO(newline="")
+    writer = csv.DictWriter(handle, fieldnames=HEADER, lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") or "" for key in HEADER})
+    atomic_write(path, handle.getvalue().encode("utf-8"))
 
 
 def streamline(root: Path = ROOT, dry: bool = False) -> int:
@@ -828,8 +852,7 @@ def copy_paths(root: Path = ROOT) -> int:
     source = root / CSV_REL[0]
     data = source.read_bytes()
     for rel in CSV_REL[1:]:
-        dest = root / rel
-        dest.write_bytes(data)
+        atomic_write(root / rel, data)
         print(f"copied {source.relative_to(root)} -> {rel}")
     return 0
 
