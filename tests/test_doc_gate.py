@@ -448,6 +448,17 @@ class Generator(unittest.TestCase):
                        "AI Solutions & Software Engineer", "Default tailored summary"):
             self.assertNotIn(banned, src)
 
+    def test_out_name_never_leaves_the_out_dir(self):
+        for company, role in (("../../etc", "x/../y"), ("a\0b", ".hidden"), ("C:\\Win", "~/r")):
+            name = gen.out_name({"company": company, "role": role})
+            self.assertRegex(name, r"^main_[A-Za-z0-9]+_[A-Za-z0-9]+$")
+        self.assertEqual(gen.out_name({"company": "Acme, Inc.", "role": "AI Engineer"}), "main_AcmeInc_AIEngineer")
+
+    def test_out_name_caps_length_and_refuses_empty(self):
+        self.assertLessEqual(len(gen.out_name({"company": "A" * 500, "role": "B" * 500})), 130)
+        with self.assertRaises(ValueError):
+            gen.out_name({"company": "株式会社", "role": "AI Engineer"})
+
     def test_missing_profile_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp) / "t.json"

@@ -92,11 +92,15 @@ Start Chrome yourself with remote debugging on the `CDP_URL` port (recent Chrome
 
 ```bash
 # macOS
-/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-job-agent"
+/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --user-data-dir="$HOME/.chrome-job-agent"
 
 # Linux
-google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-job-agent"
+google-chrome --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --user-data-dir="$HOME/.chrome-job-agent"
 ```
+
+The debugging port gives any local process full, unauthenticated control of that browser. Use
+`~/.chrome-job-agent` for this repo only (no personal Google, Gmail or bank sign-ins) and quit
+it when you are not applying.
 
 Check it with `python3 tools/browser_guard.py preflight`.
 
@@ -205,7 +209,8 @@ MCP stdio process, drives `posting_guard` -> `hard_gates` -> `doc_gate` -> `brow
 `submitted`, and deletes everything it wrote when it ends.
 
 - `--inject <name>` plants one known regression (tracked PII, skill-copy drift, forbidden claim,
-  unescaped `%`, 1-page CV, 2-page cover letter, missing `https://`, saved OTP, held CDP lease,
+  unescaped `%`, 1-page CV (the synthetic profile sets `cv_expected_pages` to `[2]`, so a
+  1-page CV fails there; the shipped default `[1, 2]` accepts 1 page), 2-page cover letter, missing `https://`, saved OTP, held CDP lease,
   broken hidden-text guard); the run must then fail.
 - Documents compile with `tectonic` when it and poppler are installed (the cover letter uses
   `tectonic` as an `xelatex` stand-in when `xelatex` is missing). Without them, or with
@@ -217,10 +222,14 @@ MCP stdio process, drives `posting_guard` -> `hard_gates` -> `doc_gate` -> `brow
 
 ### Fresh clone checklist
 
-1. `./setup.sh` (creates the gitignored `config/profile.json`, `.env` and tracker CSVs from the
+1. Install the prerequisites first: `tectonic` and poppler (`brew install tectonic poppler`),
+   `xelatex` for cover letters, bun for the portal CLIs (same order as the Quickstart and
+   [SETUP-PROMPT.md](SETUP-PROMPT.md)).
+2. `./setup.sh` (creates the gitignored `config/profile.json`, `.env` and tracker CSVs from the
    templates; no tracked file needs editing).
-2. Install `tectonic` and poppler (`brew install tectonic poppler`); `xelatex` for cover letters.
-3. `python3 scripts/verify_readiness.py` must end with `Framework is ready.`
+3. Fill `config/profile.json` with `/setup`, then `python3 scripts/verify_readiness.py` must end
+   with `Framework is ready.` (its `Profile completeness` line fails while example placeholders
+   remain; it only warns when the profile does not exist yet).
 
 CI also compiles `cv/main_example.tex` (lualatex) and `cover_letters/cover_example.tex` (xelatex)
 in `.github/docker/latex-smoke.Dockerfile` on `texlive/texlive:latest` and `debian:bookworm`, and

@@ -2,7 +2,9 @@
 
 How one job posting travels from a search result to a `submitted` tracker row, which
 code enforces each step, and what is only a written rule. Every path, flag and exit code
-below is in the shipped code; `tests/test_docs_fresh.py` checks that they still exist.
+below is in the shipped code. `tests/test_docs_fresh.py` checks only that the named paths,
+gate flags and tracker vocabulary still exist; behaviour is covered by the tests in
+section 8.
 
 ## 1. Purpose and overview
 
@@ -10,14 +12,15 @@ The repo turns a coding agent (Claude Code, Cursor, Codex, Antigravity) into a j
 pipeline. The model does the judgement work (fit, tailoring, form answers). Deterministic
 Python tools gate each risky step and write hash-named receipts. A stdio MCP server
 (`mcp/tracker-server/server.py`) owns the application list and refuses state changes that
-lack the right receipts.
+lack the right receipts. Receipts gate the `no_confirm` tracker state, not the ATS submit:
+nothing in code stops the browser agent from clicking Submit without them (section 6).
 
 ```mermaid
 flowchart LR
   S[Portal search skills] --> PG[posting_guard sanitize]
   PG -->|exit 0| HG[hard_gates]
-  PG -->|exit 3 fail_closed| H1[manual check / needs_you other]
-  HG -->|exit 1| SK[tracker: skipped not_a_fit]
+  PG -->|exit 3 fail_closed| H1[read it in the browser yourself, or park needs_you / other]
+  HG -->|exit 1| SK[tracker: skipped, notes not_a_fit: reason]
   HG -->|exit 0| T[tailor: generate_canonical_cv + cover letter]
   T --> DG[doc_gate cv / cover]
   DG -->|receipt kind cv/cover| BG[browser_guard acquire, stage, validate]
@@ -30,10 +33,10 @@ flowchart LR
 Text fallback:
 
 ```
-search -> posting_guard sanitize --(exit 3)--> stop, manual check
-                 | exit 0
+search -> posting_guard sanitize --(exit 3)--> read it in the browser yourself,
+                 | exit 0                       or park needs_you / other
                  v
-           hard_gates --(exit 1)--> skipped / not_a_fit
+           hard_gates --(exit 1)--> skipped, notes `not_a_fit: <reason>`
                  | exit 0
                  v
    tailor (generate_canonical_cv.py, cover letter .tex)
@@ -65,22 +68,24 @@ search -> posting_guard sanitize --(exit 3)--> stop, manual check
 | portal search skills | `.agents/skills/*-search/` (+ `job-scraper`) | Run the bun CLIs (`search`, `detail`) and hand hits onward | Write the tracker directly |
 | human | you | Solve captchas, human sign-ins, parked questions, own-words answers; launch Chrome; set the password | (nothing is gated against you) |
 
-The server checks `actor` only for `submitted`; the value is self-declared by the caller (see section 6).
+The server checks `actor` only on transitions into, within and out of `submitted`: each one
+requires `apply-auditor` (and `submitted` -> `failed` / `skipped` is refused for every actor).
+The value is self-declared by the caller (see section 6).
 
 ## 3. Pipeline per posting
 
 | # | Step | Command | Pass | Fail |
 | --- | --- | --- | --- | --- |
 | 1 | Search | e.g. `bun run .agents/skills/linkedin-search/cli/src/cli.ts search ...` (each `*-search` skill has the same CLI shape; `/scrape` runs them) | hits | - |
-| 2 | Sanitize | `python3 tools/posting_guard.py sanitize <posting.html\|-> --json` | exit 0: use `framed` / `visible_text` only | exit 3 + `fail_closed`: under 40 visible non-space chars while 40+ were hidden; exit 2: unreadable input |
-| 3 | Hard gates | `python3 tools/hard_gates.py <text\|-> [--location ...] [--profile ...]` | exit 0 | exit 1: language, years, excluded term, degree, geography, or text under 40 non-space chars; exit 2: unreadable profile or file |
+| 2 | Sanitize | `python3 tools/posting_guard.py sanitize <posting.html\|-> --json` | exit 0: use `framed` / `visible_text` only | exit 3 + `fail_closed`: under 40 visible non-space chars while 40+ were hidden; read it in the browser yourself, or park `needs_you` / `other`; exit 2: unreadable input |
+| 3 | Hard gates | `python3 tools/hard_gates.py <text\|-> [--location ...] [--profile ...]` | exit 0 | exit 1: language, years, excluded term, degree, geography, or text under 40 non-space chars -> `skipped` with `not_a_fit: <reason>` in `notes` (short text: re-fetch first); exit 2: unreadable profile or file |
 | 4 | Tailor CV | `python3 scripts/generate_canonical_cv.py --tailoring <file>.json` | writes `cv/main_<Company>_<Role>.tex` and runs `doc_gate cv` | exit 1 with violations |
 | 5 | Gate documents | `python3 tools/doc_gate.py cv\|cover <tex> --url <url> --company <co> --role <role>` | exit 0, receipt `ok: true`, `kind` | exit 1 (receipt `ok: false`), exit 2 usage |
 | 6 | CDP lease | `python3 tools/browser_guard.py acquire --holder <agent> [--ttl S] [--cdp-url URL]` | prints `token`, `cdp_url` | `cdp_unreachable`, `cdp_url_not_local`, `cdp_lease_held` (exit 1) |
 | 7 | Stage uploads | `python3 tools/browser_guard.py stage <pdf> --url ... --company ... --role ... [--kind cv\|cover]` | copy in `browser_sandbox/uploads/<kind>_<co>_<role>_<sha8>.pdf` + receipt | exit 1: no matching fresh passing `doc_gate` receipt, kind mismatch, generic/symlinked/non-PDF file, upload dir outside the repo |
 | 8 | Validate form | `python3 tools/browser_guard.py validate <payload.json> --url ... --company ... --role ...` | exit 0 + receipt | exit 1: empty required field, LinkedIn/GitHub URL without `https://`, a code in `answer_bank`, captcha not `none`/`human_cleared` |
 | 9 | Submit | the browser agent (your IDE's CDP MCP) clicks Submit | ATS accepts | ATS error -> `failed`; captcha -> `needs_you` / `captcha` |
-| 10 | Record acceptance | tracker `update_row` / `add_row` with `status: needs_you`, `blocker: no_confirm`, `gate_receipts`, optional `accepted_at`, `cover_letter_required` | row at `no_confirm`, acceptance in `loop/.tracker-receipts.json` | refused: write blocker `other` with what happened |
+| 10 | Record acceptance | `search_rows` before filling the form; after the accept, tracker `update_row` / `add_row` with `status: needs_you`, `blocker: no_confirm`, `gate_receipts`, optional `accepted_at`, `cover_letter_required` | row at `no_confirm`, acceptance in `loop/.tracker-receipts.json` | refused: write blocker `other` with what happened |
 | 11 | Release lease | `python3 tools/browser_guard.py release --token <t>` | lease gone | `cdp_lease_token_mismatch` |
 | 12 | Audit | apply-auditor reads Gmail, `update_row(status: submitted, actor: apply-auditor, email_receipt)` | `submitted`, server writes `gmail:` note and `date_applied` | refused: row stays `needs_you` / `no_confirm` |
 
@@ -104,6 +109,9 @@ Details that matter:
   `tectonic --untrusted`; cover letters with `xelatex -no-shell-escape` and `openin_any=p`
   next to `cover_letters/cover.cls`. Page counts: CV in `cv_expected_pages` (default `[1, 2]`),
   cover letter exactly 1. A cover letter's PDF text must name the row's `--company` and `--role`.
+- **cover_letter_required**: callers set it to `true` whenever the form exposes a cover-letter
+  field, required or optional (such a field is never left blank, so a cover letter is
+  uploaded and its `cover` pair exists). Nothing in code detects the field.
 - **stage** takes `kind` from the matched `doc_gate` receipt and writes it into the
   `stage_verified_upload` receipt; `--kind` is only a cross-check.
 
@@ -119,16 +127,18 @@ Statuses: `needs_you`, `submitted`, `skipped`, `failed`. Blockers (required on `
 
 | From | To | Allowed when |
 | --- | --- | --- |
-| (none) | `needs_you` / `skipped` / `failed` | `add_row`; never `submitted`; `skipped` needs a reason in `blocker` or `notes`; `needs_you` + `no_confirm` needs `gate_receipts` |
-| `needs_you` | `needs_you` (other blocker) / `failed` / `skipped` | any actor; `skipped` needs `notes` |
+| (none) | `needs_you` / `skipped` / `failed` | `add_row`; never `submitted`; `skipped` is refused when `blocker` and `notes` are both empty; `needs_you` + `no_confirm` needs `gate_receipts` |
+| `needs_you` | `needs_you` (other blocker) / `failed` / `skipped` | any actor; `skipped` is refused when the row's `notes` (after the patch) are empty |
 | `needs_you` (any blocker) | `needs_you` / `no_confirm` | `gate_receipts` checked (section 5); a key change counts as entering anew |
 | `needs_you` / `no_confirm` | `submitted` | actor `apply-auditor` + valid `email_receipt`; key may not change |
 | `failed` | `failed` / `needs_you` / `skipped` | any actor |
 | `submitted` | `submitted` | actor `apply-auditor` only, no `email_receipt`, key fixed |
 | `submitted` | `needs_you` | actor `apply-auditor` only |
-| `skipped` | `skipped` | anything else is refused ("do not reapply") |
+| `skipped` | `skipped` | anything else is refused ("do not reapply"), for every actor; there is no override |
 
-Every other move is refused. A duplicate dedupe key is refused on add and on update. The key
+Every other move is refused. The one rule for a skip reason: write it in `notes` as
+`not_a_fit: <reason>` (or the factual reason, e.g. closed); that satisfies every path above,
+including `failed` -> `skipped`, which the server does not check. A duplicate dedupe key is refused on add and on update. The key
 is the normalized URL (lowercase, no fragment or trailing slash, tracking/language params
 dropped, job-id params such as `gh_jid` kept) or company + role when there is no URL.
 
@@ -202,7 +212,12 @@ decides it.
 | Cover letter required | server pairs cover receipts when told | The caller sets `cover_letter_required` |
 | Email receipt | server sender/time/company/role/reuse rules | A domain label match is not ownership proof (`acme.attacker.example` has an `acme` label) |
 | Credentials and codes | server refuses them as arguments | Skills say "never paste a password"; nothing stops a model from typing one elsewhere |
-| Personal data in git | `tools/security_guards.py`, `.gitignore` rules | Pattern-based scan |
+| Submit click | nothing | Not enforced in code: nothing prevents clicking Submit without `validate` / `stage` receipts. The tracker checks receipts only afterwards, when the row enters `no_confirm`. It checks them against `accepted_at`, which is optional and self-declared (default: the time of the call; it may not precede the newest receipt or lie in the future), so it cannot prove the receipts predate the real submission |
+| CDP debug port | `browser_guard` refuses a non-loopback `CDP_URL` | The port is unauthenticated full browser control for any local process. Loopback binding (`--remote-debugging-address=127.0.0.1`) and the dedicated `~/.chrome-job-agent` profile are conventions in the docs; nothing in the repo launches or restricts Chrome |
+| Untrusted inputs outside posting_guard | nothing | The live ATS DOM, Gmail message bodies/snippets and portal search CLI results never pass through `posting_guard`. Treating them as data, never instructions, is a written rule only |
+| Gmail MCP | not bundled; `tools/security_guards.py` keeps it out of the three pinned manifests | User-installed and unpinned: the repo does not review or version it. It has full mailbox read, is a source of untrusted text and of one-time codes (the server refuses codes as arguments, nothing stops a model from reading them) |
+| Shared ATS password | server refuses credential-looking arguments | `JOBS_ACCOUNT_PASSWORD` is plaintext on disk (`.env` or `.secrets/job-accounts.env`, gitignored) and the same password is reused on every portal account the agent creates |
+| Personal data in git | `tools/security_guards.py` (pattern scan of tracked and untracked non-ignored files; pins the `.gitignore` rules), `.gitignore` | The tracker (`applications.csv`, its two copies, `docs/needs-you.md`) is gitignored, so a plain `git add` skips it and the scan never reads it; a force-add (`git add -f`) would commit it and only the patterns would look at it. tracker-keeper's skill commits and pushes `main`; nothing in code checks whether the remote is public or blocks a push |
 
 Net: the server makes accidental and lazy shortcuts fail loudly. It is not a defence against
 a process that already controls the checkout.
@@ -230,7 +245,7 @@ Gmail is not bundled. Install a Gmail MCP yourself; skills accept either tool na
 | Tracker tests | `python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'` | transitions, claims, receipts, email rules, stdio robustness |
 | Headless harness | `python3 tests/harness/run_trials.py --trials 3` | scenarios `hygiene`, `documents`, `happy_path`, `form_errors`, `captcha`, `rejection`, `injection`, `lease` against a mock ATS, mock inbox and a real tracker stdio process; `--inject <name>` must make it fail |
 | Easy Apply guard | `node --test tests/apply_easy_apply.test.js` | upload guard in `scripts/apply_easy_apply.js` |
-| Readiness | `python3 scripts/verify_readiness.py` | the Python checks above plus tool presence |
+| Readiness | `python3 scripts/verify_readiness.py` | the Python checks above, tool presence, and `Profile completeness` (no example placeholders, required sections filled; a missing profile only warns; it cannot prove facts are true) |
 
 CI (`.github/workflows/ci.yml`): `guards` (security guards, skill lint, framework version,
 tracker tests), `tests` (root tests, tectonic smoke, node test, harness, readiness),
@@ -266,8 +281,8 @@ says so.
 | `cdp_unreachable` | `CDP_URL` `/json/version` did not answer | park `needs_you` / `other` ("Chrome at CDP_URL not available"); the human starts Chrome |
 | `cdp_url_not_local` | `CDP_URL` is not http on loopback | fix `.env` |
 | `cdp_lease_expired` / `cdp_lease_token_mismatch` | renew too late / wrong token | `acquire` again; only the holder's token releases |
-| posting_guard exit 3 (`fail_closed`) | page shows almost nothing but hides a lot | read it in the browser yourself; do not run hard_gates on that text |
-| hard_gates exit 1 | a gate failed, or text under 40 chars | `skipped` with `not_a_fit: <reason>`; for short text, re-fetch first |
+| posting_guard exit 3 (`fail_closed`) | page shows almost nothing but hides a lot | do not run hard_gates on that text; read it in the browser yourself, or park `needs_you` / `other` |
+| hard_gates exit 1 | a gate failed, or text under 40 chars | `skipped` with `not_a_fit: <reason>` in `notes`; for short text, re-fetch first |
 | hard_gates exit 2 | profile or posting file unreadable | run `/setup`; check the path |
 | doc_gate exit 1 | violations listed in JSON | fix the tailoring JSON or `.tex`; never upload that PDF |
 | stage refused | no fresh passing `doc_gate` receipt for this exact PDF and row, or kind mismatch | re-run `doc_gate` (receipts expire after 24 h) |
@@ -275,3 +290,7 @@ says so.
 | `no_confirm` refused | missing/stale/foreign receipt, artifact changed, missing cv or cover pair | do not retry with other files; write blocker `other` with what happened |
 | `submitted` refused | email predates acceptance, wrong sender domain, free mail, role/company mismatch, reused message | leave `needs_you` / `no_confirm`; it is not this application's confirmation |
 | tracker lock refused | another write held the lock longer than `TRACKER_LOCK_WAIT` | retry the call; never delete the lock file |
+| `a value looked like a credential` / `credential fields are not accepted` | a note or field matched the credential pattern (`password`, `secret`, `token`, `api_key=...`, ...), possibly a false match | rephrase the note without that wording; never bypass the server or hand-edit the CSV |
+| three CSV copies differ | `sync_tracker.py check` prints `byte_identical: False` (or the server reports a sha256 mismatch) | stop and report the three sha256 values; once a human confirms the root `applications.csv` is the one to keep, `python3 mcp/tracker-server/server.py call sync_paths '{}'` copies it onto the other two |
+| a row was skipped by mistake | the server refuses every move out of `skipped`, for every actor | no override exists. `sync_tracker.py streamline` reopens only a skip whose own text says `account creation required`; any other case is a human-only edit of `applications.csv` followed by `sync_paths` |
+| `duplicate key` after a submit | a row for this posting already existed | run `search_rows` (company / text) before filling any form; never add a second row, update the existing one |

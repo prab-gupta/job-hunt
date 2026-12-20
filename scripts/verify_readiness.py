@@ -3,8 +3,10 @@
 scripts/verify_readiness.py
 Single-command preflight: tooling, security guards, skill lint, framework
 version, tracker tests, root tests and the offline headless harness
-(tests/harness/run_trials.py, 3 trials). Counts are read from the real test
-output, never hardcoded. Exit 0 only when every check passes.
+(tests/harness/run_trials.py, 3 trials) and config/profile.json completeness
+(a missing profile is only a warning, so a fresh clone and CI still pass).
+Counts are read from the real test output, never hardcoded. Exit 0 only when
+every check passes. Passing does not prove the profile's facts are true.
 """
 
 import json
@@ -69,6 +71,50 @@ def test_mcp_config():
     return False, "tracker missing from mcpServers in .mcp.json"
 
 
+# Preference/vocabulary values a real profile may legitimately share with the example
+# (a "Software Engineer" title, "English"/"Native", "Remote (EU)", an "AI Engineer" target).
+_GENERIC_SECTIONS = {"_docs", "target_tracks", "geo_preferences", "technical_skills_groups", "cv_expected_pages"}
+_GENERIC_KEYS = {"title", "degree", "start", "end", "language", "level", "notice_period"}
+
+
+def _leftovers(example, value, path=""):
+    """Paths where a string leaf still equals the example's string at the same path."""
+    if isinstance(example, dict) and isinstance(value, dict):
+        for k, ex in example.items():
+            if k in _GENERIC_KEYS or (not path and k in _GENERIC_SECTIONS) or k not in value:
+                continue
+            yield from _leftovers(ex, value[k], f"{path}.{k}" if path else k)
+    elif isinstance(example, list) and isinstance(value, list):
+        for i, (ex, v) in enumerate(zip(example, value)):
+            yield from _leftovers(ex, v, f"{path}[{i}]")
+    elif isinstance(example, str) and example.strip() and example == value:
+        yield path
+
+
+def test_profile_completeness(path=ROOT / "config/profile.json"):
+    if not path.is_file():
+        return True, f"WARNING: {path.name} missing; run ./setup.sh and /setup before applying"
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+        example = json.loads((ROOT / "config/profile.example.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return False, f"{path.name} unreadable: {exc}"
+    if not isinstance(profile, dict):
+        return False, f"{path.name} is not a JSON object"
+    candidate = profile.get("candidate") if isinstance(profile.get("candidate"), dict) else {}
+    empty = [name for name, v in (("experience", profile.get("experience")),
+                                  ("candidate.languages", candidate.get("languages")),
+                                  ("hard_gates", profile.get("hard_gates")),
+                                  ("geo_preferences", profile.get("geo_preferences"))) if not v]
+    leftovers = list(_leftovers(example, profile))
+    problems = ([f"empty: {', '.join(empty)}"] if empty else []) + (
+        [f"example placeholder values still at: {', '.join(leftovers[:8])}"
+         + (f" (+{len(leftovers) - 8} more)" if len(leftovers) > 8 else "")] if leftovers else [])
+    if problems:
+        return False, "; ".join(problems)
+    return True, "no example placeholders, required sections filled (facts not verified)"
+
+
 def test_git_hygiene():
     res = run("git", "ls-files")
     if res.returncode != 0:
@@ -95,6 +141,7 @@ def main():
         ("Poppler pdfinfo", tool_check("pdfinfo", "Install via: brew install poppler")),
         ("MCP Server Configuration", test_mcp_config),
         ("Git Index Hygiene", test_git_hygiene),
+        ("Profile completeness", test_profile_completeness),
     ]
     passed = sum(check(name, fn) for name, fn in checks)
     print("Info: a Gmail MCP (list_messages/get_message or search_threads/get_thread) is optional, "

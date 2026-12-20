@@ -26,7 +26,7 @@ It also checks `python3`, `tectonic`, `xelatex` and `pdfinfo`, and installs the 
 
 Ask which path the user wants:
 
-- **A. Documents folder** - read everything under `documents/` (cv, linkedin, diplomas, references). Cross-check dates, titles and employer names across documents; list every mismatch and let the user resolve each before writing.
+- **A. Named documents** - read only the files the user names one by one (cv, linkedin export, diplomas, references); no folder-wide reads or globs, and ignore unrelated files. Cross-check dates, titles and employer names across them; list every mismatch and let the user resolve each before writing.
 - **B. Single CV import** - the user pastes or @-mentions one CV. Extract, then ask follow-ups for gaps.
 - **C. Interview** - ask section by section, conversationally.
 

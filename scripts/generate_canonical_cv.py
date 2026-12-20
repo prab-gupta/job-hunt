@@ -143,6 +143,15 @@ def render_cv(profile: dict, tailoring: dict) -> str:
     return re.sub(r"\[([A-Z_]+)\]", lambda m: values.get(m.group(1), m.group(0)), template)
 
 
+def out_name(tailoring: dict) -> str:
+    """main_<Company>_<Role>: ASCII letters/digits only (no '.', '/', NUL), 60 chars per part."""
+    parts = [re.sub(r"[^A-Za-z0-9]", "", tailoring[k])[:60] for k in ("company", "role")]
+    if not all(parts):
+        raise ValueError("tailoring.company and tailoring.role need at least one ASCII letter or digit "
+                         "(they name cv/main_<Company>_<Role>.tex)")
+    return "main_{}_{}".format(*parts)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Render and gate a tailored CV (no default content).")
     parser.add_argument("--tailoring", type=Path, required=True,
@@ -157,9 +166,9 @@ def main(argv=None) -> int:
         profile = json.loads(args.profile.read_text(encoding="utf-8"))
         tailoring = json.loads(args.tailoring.read_text(encoding="utf-8"))
         tex = render_cv(profile, tailoring)
+        name = out_name(tailoring)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    name = "main_{}_{}".format(*(re.sub(r"[^A-Za-z0-9]", "", tailoring[k]) for k in ("company", "role")))
     args.out_dir.mkdir(parents=True, exist_ok=True)
     out = args.out_dir / f"{name}.tex"
     out.write_text(tex, encoding="utf-8")
