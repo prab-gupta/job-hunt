@@ -45,9 +45,9 @@ network-scan/
     └── evaluate-company.md       # Company evaluation subagent
 ```
 
-**User data (at `~/.proficiently/`):**
+**User data (at `user-data/`):**
 ```
-~/.proficiently/
+user-data/
 ├── linkedin-contacts.csv         # LinkedIn contacts export
 ├── company-careers.json          # Cached careers page URLs
 ├── network-scan-history.md       # Log of all scan results
@@ -66,7 +66,7 @@ network-scan/
 
 ## Careers Cache
 
-The skill maintains `~/.proficiently/company-careers.json` to avoid re-discovering careers pages on every run. Cache entries expire after 7 days and are automatically refreshed.
+The skill maintains `user-data/company-careers.json` to avoid re-discovering careers pages on every run. Cache entries expire after 7 days and are automatically refreshed.
 
 Supported careers page types:
 - **direct** - company's own careers page (e.g., careers.google.com)
@@ -94,7 +94,7 @@ Make sure Chrome is running and the Claude in Chrome extension is active. Some s
 Start with a smaller number: `/proficiently:network-scan 10`. Increase once you've confirmed it works.
 
 ### Stale results
-The careers cache refreshes every 7 days. To force a refresh, delete `~/.proficiently/company-careers.json` and re-run.
+The careers cache refreshes every 7 days. To force a refresh, delete `user-data/company-careers.json` and re-run.
 
 ## License
 

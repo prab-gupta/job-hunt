@@ -42,9 +42,9 @@ tailor-resume/
     └── tailor-resume.md              # Tailoring agent prompt
 ```
 
-**User data (at `~/.proficiently/`):**
+**User data (at `user-data/`):**
 ```
-~/.proficiently/
+user-data/
 ├── resume/                           # Your resume PDF/DOCX
 ├── profile.md                        # Work history from interview
 ├── preferences.md                    # Job preferences (for context)

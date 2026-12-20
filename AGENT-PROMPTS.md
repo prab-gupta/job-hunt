@@ -3,14 +3,14 @@
 Launch each as a `general-purpose` subagent (Task tool / Agent tool). All share the same **candidate block** + the same **HARD RULE**. Dedupe every sweep against the ~260 targets already in `LinkedIn Connect Tracker.xlsx` (5 tabs) + `Outreach - people to contact.xlsx`.
 
 ## CANDIDATE BLOCK (prepend to any sweep)
-Prabhavit Gupta — AI engineer who builds AI agents + ships real code (Python, TypeScript, Laravel, Next.js, LLM/RAG, n8n). Lane: Forward-Deployed / Solutions / Implementation / GTM / Applied-AI engineer. Venice, Italy; remote/EU/Italy; mid-level (~3 yrs). Salary €40–50k. NOT a no-code developer (no-code = origin only). No CS degree, no Polish.
+Build this block from `config/profile.json`: name-free summary of the candidate's lane, geography (`geo_preferences`), seniority, salary band (`candidate.salary_expectation`), and hard gates (`hard_gates`). Never paste personal contact details into a sweep prompt.
 
 ## HARD RULE (append to any sweep)
 NO FABRICATION: only record a LinkedIn URL / email / job URL you actually SAW in a search result or on a page. Never construct or guess a URL/email. If none, write "not found". Mark VERIFY if the person/role isn't confirmed. Fewer real entries beat a padded list. Return a markdown table only — data, not a message.
 
 ---
 
-## 1. FlowSpace competitors (early-stage + open roles + people)  [UNFINISHED — re-run]
+## 1. Competitors of the candidate's current employer's sector (early-stage + open roles + people)  [UNFINISHED — re-run]
 Find 20-30 NET-NEW flex-office / coworking / workspace-booking companies (marketplaces, brokerages, booking platforms, desk/room-booking, coworking-operator groups with tech). PRIORITIZE: (1) early-stage pre-seed/seed/Series A (founder DM lands); (2) EU/Italy; (3) note any OPEN ROLE he'd fit (software/AI/automation/GTM/solutions/FDE/product eng) — check careers pages. Partial names already spotted (verify, get real contacts): Wezoo, Deskimo, HQ.com, Flexspace.ai, Morning (FR — founder Clément Alteresco, also Ubiq), Spacebase, Kactus/Bird Office, WorkInSync, Smarten Spaces. Columns: company | what | stage | website | prime person | LinkedIn/email | OPEN ROLE (title+link or "none") | region. EXCLUDE the ~25 competitors already on his list (Anchor, Tally, Hubble, Kitt, Workthere, Instant, Rubberdesk, Desana, Officeguru, Upflex, Coworker, LiquidSpace, Office Freedom, Flexas, Deskeo, Kontoret, BASE, Adapt, eOffice, shareDnC, CoworkingSpain, Rete Cowo, Cofoundry + all software vendors + proptech already listed).
 
 ## 2. EU AI consultancies + vertical fintech/legal AI  [UNFINISHED — re-run]

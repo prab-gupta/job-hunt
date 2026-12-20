@@ -30,7 +30,7 @@ If the server is not connected, fall back to the CSV procedure in each skill. Th
 
 This manual lock applies only when the `tracker` MCP server is NOT connected and agents write the CSV directly. With the server connected, skip this section and the acquire/delete steps in the pass order: the server locks each operation itself. Never delete a lock you did not create.
 
-Before any direct CSV write, create `loop/.applications.lock` with exclusive create. The file contents are the agent name, the UTC time, and the pid. If the lock already exists, stop. Do not delete it and do not write the CSV. A lock older than two hours is stale: report it and stop. Prabhavit removes a stale lock.
+Before any direct CSV write, create `loop/.applications.lock` with exclusive create. The file contents are the agent name, the UTC time, and the pid. If the lock already exists, stop. Do not delete it and do not write the CSV. A lock older than two hours is stale: report it and stop. the candidate removes a stale lock.
 
 Release the lock only after `tracker-keeper` has copied the three paths and regenerated the view. Never commit `loop/.applications.lock` or anything under `.secrets/`.
 
@@ -51,7 +51,7 @@ No agent edits the CSV while another holds the lock. Browser work is one agent a
 
 Read `AGENT-INSTRUCTIONS.md` sections 2-5 before a form. Do not invent experience, salary, notice period, or visa claims. If a required answer is not in those facts, the drainer leaves `needs_you` with blocker `eligibility` or `other` and writes the exact missing fact in `notes`. Blockers are only `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. LinkedIn and GitHub URLs start with `https://`. Required text fields stay filled.
 
-On a captcha or an "I am human" check, stop and hand it to Prabhavit. Do not bypass or solve it.
+On a captcha or an "I am human" check, stop and hand it to the candidate. Do not bypass or solve it.
 
 The password is only the name `JOBS_ACCOUNT_PASSWORD` (or the gitignored file `.secrets/job-accounts.env` that sets it). The same value is reused for every portal. Never write it into the CSV, `notes`, `blocker`, `docs/needs-you.md`, a commit, or a PR.
 

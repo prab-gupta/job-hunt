@@ -64,9 +64,9 @@ job-search/
     └── evaluate-jobs.md          # Job evaluation subagent
 ```
 
-**User data (at `~/.proficiently/`):**
+**User data (at `user-data/`):**
 ```
-~/.proficiently/
+user-data/
 ├── resume/                       # Your resume PDF/DOCX
 ├── preferences.md                # Job matching rules
 ├── job-history.md                # Log of all jobs found
@@ -75,7 +75,7 @@ job-search/
 
 ## Configuration
 
-### Matching Rules (`~/.proficiently/preferences.md`)
+### Matching Rules (`user-data/preferences.md`)
 
 Customize your job preferences:
 
@@ -107,11 +107,11 @@ Just tell Claude what you want:
 - *"I don't want any roles requiring relocation"*
 - *"Bump my minimum salary to $300k"*
 
-The skill will update `~/.proficiently/preferences.md` automatically.
+The skill will update `user-data/preferences.md` automatically.
 
 ## Job History
 
-All jobs found are logged to `~/.proficiently/job-history.md` with:
+All jobs found are logged to `user-data/job-history.md` with:
 - Date and search terms
 - Job details (title, company, location, salary)
 - Fit score (High/Medium/Low/Skip)

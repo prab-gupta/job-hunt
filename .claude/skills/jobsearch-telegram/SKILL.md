@@ -346,9 +346,9 @@ Add to `~/.claude/settings.json`:
     "allow": [
       "Bash(curl:*)",
       "Bash(jq:*)",
-      "Read(~/.proficiently/**)",
-      "Write(~/.proficiently/**)",
-      "Edit(~/.proficiently/**)",
+      "Read(user-data/**)",
+      "Write(user-data/**)",
+      "Edit(user-data/**)",
       "Read(~/.claude/skills/**)",
       "mcp__claude-in-chrome__*"
     ]

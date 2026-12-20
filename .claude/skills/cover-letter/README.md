@@ -41,7 +41,7 @@ claude "/cover-letter"
 2. Gets the job posting (from URL or most recent tailored resume)
 3. Identifies 2-3 achievements that directly address the employer's needs
 4. Writes a 250-350 word cover letter in a natural, conversational tone
-5. Saves to `~/.proficiently/jobs/[company-slug]/` for your review
+5. Saves to `user-data/jobs/[company-slug]/` for your review
 
 ## Tips
 

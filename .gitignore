@@ -35,7 +35,10 @@ linkedin_Profile.pdf
 # fetching service; the .env holding it must never be committed.
 .env
 .env.*
+config/.env
+config/profile.json
 .secrets/
+!config/.env.example
 
 # Personal photos, captures, screenshots
 *.jpg
@@ -75,7 +78,7 @@ loop/
 
 # Personal root files and loose scripts
 CoverLetter_*.*
-Prabhavit_CV_*.*
+*_CV_*.*
 IdMe_*.*
 Marsh_*.*
 techtree_*.*
@@ -85,7 +88,7 @@ cv_*.*
 dummy_cover.tex
 *.txt
 *.html
-test_*.*
+/test_*.*
 update_*.*
 fix_*.*
 extract*.*
@@ -193,6 +196,7 @@ archive_scripts/
 .agents/**/*.log
 .agents/usage/
 .agents/plugins/
+user-data/
 .proficiently/
 
 # Brainstorm mockups

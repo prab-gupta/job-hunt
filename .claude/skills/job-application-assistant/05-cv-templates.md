@@ -1,18 +1,18 @@
 ---
-framework_version: 1.5.0
+framework_version: 1.6.0
 ---
 
 # CV Templates and Tailoring Guide
 
-**CRITICAL DIRECTIVE**: You are generating a highly tailored 2-page CV for a specific job application. You MUST strictly adhere to the `Prabhavit_CV` Original Layout (1:1 formatting). DO NOT use `moderncv` or any other template. 
+**CRITICAL DIRECTIVE**: You are generating a highly tailored 2-page CV for a specific job application. You MUST strictly adhere to the `templates/cv/ats_clean/template.tex` layout (1:1 formatting). DO NOT use `moderncv` or any other template. 
 
 ## 1. Output Files & Compilation
 - **Output file:** `cv/main_<company>_<role>.tex`
 - **Compile command:** `tectonic cv/main_<company>_<role>.tex`
 
 ## 2. Master Reference Data
-- **CRITICAL:** You MUST read `data/cvs/Prabhavit_CV_EN.tex.bak-0916` to source the user's raw experience, projects, education, and technical skills. 
-- Do not make up experience. Do not pull from hallucinated memories. Only pull from this specific backup file.
+- **CRITICAL:** You MUST read `config/profile.json` (`experience`, `education`, `technical_skills_groups`, `canonical_employers`) to source the user's raw experience, projects, education, and technical skills. 
+- Do not make up experience. Do not pull from hallucinated memories. Only pull from that profile file.
 
 ## 3. The Strict Preamble & Header Boilerplate
 You MUST start every generated CV with EXACTLY this code. Do not change margins, fonts, spacing, or colors.
@@ -42,8 +42,8 @@ You MUST start every generated CV with EXACTLY this code. Do not change margins,
 \noindent
 \begin{minipage}[t]{0.78\textwidth}
 \vspace{0pt}
-{\huge\bfseries Prabhavit Gupta}\\[8pt]
-{\small \faPhone\ +39-351-610-7807 \quad \faEnvelope\ \href{mailto:prabhavitg@gmail.com}{prabhavitg@gmail.com} \quad \faLinkedin\ \href{https://www.linkedin.com/in/prabhavit/}{Linkedin} \quad \faMapMarker*\ Venice, Italy}
+{\huge\bfseries <CANDIDATE_NAME>}\\[8pt]
+{\small \faPhone\ <PHONE> \quad \faEnvelope\ \href{mailto:<EMAIL>}{<EMAIL>} \quad \faLinkedin\ \href{<LINKEDIN_URL>}{Linkedin} \quad \faMapMarker*\ <LOCATION>}
 \end{minipage}\hfill
 \begin{minipage}[t]{0.18\textwidth}
 \vspace{0pt}\raggedleft\includegraphics[width=2.3cm,height=2.3cm,keepaspectratio]{photo.jpg}
@@ -68,25 +68,21 @@ Include these exact sections, tailoring the `AI/ML` and `Development` bullets sl
 ```latex
 \section{Technical Skills}
 \begin{itemize}
-\item \textbf{AI/ML} -- AI Agents, RAG, Chatbot development, API integration, Eden AI, OpenAI/ChatGPT integration
-\item \textbf{Automation} -- n8n, Playwright
-\item \textbf{Development} -- Claude Code, Laravel, Typescript
-\item \textbf{Project/Design} -- Figma, Jira, GitHub, Postman, Trello
+\item \textbf{<GROUP_NAME>} -- <skills from technical_skills_groups in config/profile.json>
 \end{itemize}
 
 \section{Visa \& Language}
 \begin{itemize}
-\item \textbf{Language} -- Hindi (Native), English (Professional), Italian (Beginner)
-\item \textbf{Work Authorization} -- European Long Term Residence Permit - No Sponsorship required.
+\item \textbf{Language} -- <languages from config/profile.json>
+\item \textbf{Work Authorization} -- <candidate.work_authorization from config/profile.json>
 \end{itemize}
 ```
 
-### FlowSpace.co Experience (CRITICAL)
-- The user's core experience is at FlowSpace.co. 
-- You MUST preserve the exact structure of this section from the master file (`Prabhavit_CV_EN.tex.bak-0916`), including the split between **Product Responsibilities** and **Technical Responsibilities**. 
-- Do not cut sub-bullets to save space. the core essence of the migration to Next.JS/Laravel and the AI Agents MUST remain intact. Do not aggressively prune this section.
+### Primary Employer Experience (CRITICAL)
+- Preserve the exact structure of the most recent role from `experience` in `config/profile.json`, including any split between product and technical responsibilities.
+- Do not cut sub-bullets to save space. Do not aggressively prune this section.
 
 ### Other Experience & Education
 - The CV is permitted to be up to 2 pages long. Do not aggressively prune experience to force a 1-page fit.
-- Include ALL roles (`Urlink`, `UltraStrategy.com`, `Qomodo`, `Get2Germany.com`, `Clubee`, `Tractionboard`) as they appear in the master file.
-- Always conclude with the `Education` and `Certifications` sections as found in the master reference.
+- Include ALL roles listed under `experience` in `config/profile.json`.
+- Always conclude with the `Education` and `Certifications` sections as found in `config/profile.json`.

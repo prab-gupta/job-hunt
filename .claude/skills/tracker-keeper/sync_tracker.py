@@ -441,10 +441,10 @@ def md_url(url: str) -> str:
 # Notes that record a parked human question or a missing fact. Such a row is
 # not autonomous work: the drainer cannot answer it and must not re-claim it.
 PARKED_RE = re.compile(
-    r"needs? (the )?user|needs? prabhavit|question|unanswered|parked|"
+    r"needs? (the )?user|question|unanswered|parked|"
     r"missing fact|missing answer|not in (the )?(profile|facts)|"
-    r"(user|prabhavit|human) (must|to|should) (answer|decide|provide|confirm|supply)|"
-    r"awaiting (the )?(user|prabhavit|human)",
+    r"(user|human) (must|to|should) (answer|decide|provide|confirm|supply)|"
+    r"awaiting (the )?(user|human)",
     re.I,
 )
 
@@ -455,7 +455,7 @@ def is_parked(row: dict) -> bool:
 
 
 def human_line(row: dict) -> str:
-    """One line for Prabhavit when a person must act. Empty when the drainer can try."""
+    """One line for the candidate when a person must act. Empty when the drainer can try."""
     kind = row.get("blocker") or ""
     blob = f"{row.get('notes') or ''} {row.get('url') or ''}"
     if kind == "login" and login_is_autonomous(row):
@@ -530,7 +530,7 @@ def render_view(rows: list[dict]) -> str:
         "View of `applications.csv` rows with `status=needs_you`. "
         "This file is not a second database. Edit the CSV, then regenerate this page. "
         "Facts in the table are the CSV `blocker` and `notes` cells. "
-        "The You column is one line for Prabhavit only where a human has to act.",
+        "The You column is one line for the candidate only where a human has to act.",
         "",
         f"**{total}** rows. Login/account rows the drainer can clear are first. Captcha rows are last.",
         "",

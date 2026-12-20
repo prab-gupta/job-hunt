@@ -1,5 +1,5 @@
 ---
-framework_version: 1.0.0
+framework_version: 1.1.0
 ---
 
 # Agent Guidelines: AI Job Search
@@ -34,7 +34,7 @@ When generating multiple CVs/Cover Letters for a batch of jobs:
 3. **Mandatory PDF Compilation:** Always compile generated LaTeX CVs and Cover Letters to PDF immediately upon extraction: CVs with `tectonic`, cover letters with XeLaTeX (the `cover.cls` class needs fontspec). Do not use a blanket `pdflatex`. Verify compiled PDF page counts (strictly 2 pages for CVs, 1 page for Cover Letters).
 
 ## Non-Negotiable AI-in-the-Loop Application Rule
-Every single job application MUST follow this strict 4-step sequence (sole exception: Datapizza, which uses its existing approved profile with no CV or cover letter; see `AGENT-INSTRUCTIONS.md`):
+Every single job application MUST follow this strict 4-step sequence:
 1. **Read the JD**: Read and evaluate the target job description for its specific technical requirements, architecture, and responsibilities.
 2. **AI Makes a Curated CV**: Curate a bespoke LaTeX CV using candidate instructions (tailoring 3 Career Summary bullets and emphasizing matching technical skills in `cv/main_<Company>_<Role>.tex`), compile with `tectonic`, and enforce strictly 2 pages via `pdfinfo`.
 3. **Uploads a New PDF**: Stage the freshly compiled bespoke PDF and upload it into the application form (never fall back to a generic default or uncurated CV).

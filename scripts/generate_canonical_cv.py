@@ -24,9 +24,9 @@ def load_profile():
     return {}
 
 def resolve_base_template():
-    # Priority order: local user baseline -> clean ats template -> stock example
+    # Priority order: local gitignored baseline -> clean ats template -> stock example
     options = [
-        "data/cvs/Prabhavit_CV_EN_baseline.tex",
+        "data/cvs/baseline.tex",
         "templates/cv/ats_clean/template.tex",
         "cv/main_example.tex"
     ]

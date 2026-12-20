@@ -1,7 +1,7 @@
 ---
 name: sweeper
 description: >
-  Use this when finding new roles that match Prabhavit's profile. Read
+  Use this when finding new roles that match the candidate's profile. Read
   applications.csv first, reject anything already tracked, and add survivors
   as needs_you or skipped with a real blocker or reason. Do not apply.
 ---

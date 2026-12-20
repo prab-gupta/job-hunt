@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -e
+cd "$(dirname "$0")"
 
 echo "=== AI Job Search Framework Setup ==="
 
@@ -25,6 +26,12 @@ else
     echo "  [!] Warning: tectonic not found. Install via: brew install tectonic"
 fi
 
+if command -v xelatex >/dev/null 2>&1; then
+    echo "  [x] xelatex detected"
+else
+    echo "  [!] Warning: xelatex not found (cover letters need it). Install TeX Live / MacTeX (brew install --cask mactex-no-gui)"
+fi
+
 if command -v pdfinfo >/dev/null 2>&1; then
     echo "  [x] pdfinfo detected"
 else
@@ -44,11 +51,14 @@ if [ ! -f config/profile.json ]; then
     echo "  -> Please update config/profile.json with your actual candidate details."
 fi
 
-# 4. Initialize tracker CSV if missing
-if [ ! -f applications.csv ]; then
-    echo "Initializing applications.csv from templates/applications_template.csv..."
-    cp templates/applications_template.csv applications.csv
-fi
+# 4. Initialize the three tracker CSV copies (must stay byte-identical) from the template
+for csv in applications.csv data/csvs/applications.csv loop/applications.csv; do
+    if [ ! -f "$csv" ]; then
+        echo "Initializing $csv from templates/applications_template.csv..."
+        mkdir -p "$(dirname "$csv")"
+        cp templates/applications_template.csv "$csv"
+    fi
+done
 
 # 5. Build search skills
 echo "Installing search CLI dependencies..."

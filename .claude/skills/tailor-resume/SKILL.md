@@ -232,9 +232,9 @@ Add to `~/.claude/settings.json`:
   "permissions": {
     "allow": [
       "Read(~/.claude/skills/**)",
-      "Read(~/.proficiently/**)",
-      "Write(~/.proficiently/**)",
-      "Edit(~/.proficiently/**)",
+      "Read(user-data/**)",
+      "Write(user-data/**)",
+      "Edit(user-data/**)",
       "mcp__claude-in-chrome__*"
     ]
   }

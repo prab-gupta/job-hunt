@@ -29,9 +29,9 @@ You are the only skill that sets `submitted`. Set it only when the Gmail confirm
 
 ## Gmail
 
-Search the connected Gmail account (`prabhavitg@gmail.com`) with `search_threads`. This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
+Search the connected Gmail account (the address in `CANDIDATE_EMAIL` in `.env`) with `search_threads`. This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
 
-`to:prabhavitg@gmail.com newer_than:14d "<company>" (application OR applied OR thank OR received OR candidature)`
+`to:$CANDIDATE_EMAIL newer_than:14d "<company>" (application OR applied OR thank OR received OR candidature)`
 
 Read the matching message. A confirmation is role-specific mail: its subject or body is about this application, this role, or this requisition. An unrelated message that merely contains the company name is not a confirmation. An account-verification mail is not an application confirmation. If the match is ambiguous, treat it as missing.
 

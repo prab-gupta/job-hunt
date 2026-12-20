@@ -73,7 +73,7 @@ With the MCP server connected, the server owns its per-operation lock; do not cr
 3. Run `python3 .claude/skills/tracker-keeper/sync_tracker.py regenerate-view`.
 4. Run `check` again. Report row counts per status.
 
-`docs/needs-you.md` is a view of `status=needs_you`, grouped by blocker type. Login/account rows the drainer can clear are first. Captcha rows are last. The You column is one line for Prabhavit only where a human must act. Do not edit the view by hand. Do not treat it as a database. Regenerate it with `sync_tracker.py regenerate-view` after every CSV write. `streamline` merges duplicate keys, reclassifies blockers, copies the three CSV paths, and regenerates the view.
+`docs/needs-you.md` is a view of `status=needs_you`, grouped by blocker type. Login/account rows the drainer can clear are first. Captcha rows are last. The You column is one line for the candidate only where a human must act. Do not edit the view by hand. Do not treat it as a database. Regenerate it with `sync_tracker.py regenerate-view` after every CSV write. `streamline` merges duplicate keys, reclassifies blockers, copies the three CSV paths, and regenerates the view.
 
 ## Proof pass
 
@@ -85,13 +85,13 @@ If the only problem is that `docs/needs-you.md` is out of date relative to the C
 
 You are the only agent that commits tracker changes. No AI attribution and no `Co-Authored-By` trailer.
 
-On Prabhavit's machine, commit and push `main` with a normal push. Never force-push.
+On the candidate's machine, commit and push `main` with a normal push. Never force-push.
 
 In a cloud checkout, do not push `main`. Commit the working branch and open a pull request against `main` so his local checkout and GitHub `main` can stay in sync.
 
 ## Do not touch
 
-These are local uncommitted edits on Prabhavit's machine when they appear:
+These are local uncommitted edits on the candidate's machine when they appear:
 
 - `.claude/skills/job-application-assistant/01-candidate-profile.md`
 - `loop/outreach.csv`

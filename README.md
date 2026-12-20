@@ -63,16 +63,16 @@ This repository turns AI agents into an end-to-end autonomous job application en
 Clone the repository and run the setup script:
 
 ```bash
-git clone https://github.com/prab-gupta/job-hunt.git
+git clone https://github.com/<owner>/job-hunt.git
 cd job-hunt
 ./setup.sh
 ```
 
 `setup.sh` will:
-- Check required system binaries.
+- Check required system binaries (python3, tectonic, xelatex, pdfinfo).
 - Initialize `.env` from `config/.env.example`.
 - Initialize `config/profile.json` from `config/profile.example.json`.
-- Initialize `applications.csv` from `templates/applications_template.csv`.
+- Initialize `applications.csv` (plus the `data/csvs/` and `loop/` copies) from `templates/applications_template.csv`.
 - Install search CLI dependencies.
 
 ### 3. Configure Candidate Profile & Secrets
