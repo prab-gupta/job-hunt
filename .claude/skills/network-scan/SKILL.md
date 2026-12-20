@@ -39,7 +39,7 @@ documents/applications/<company>_<role>/   # Per-job working files
 
 `config/profile.json` must exist; otherwise tell the user to run `/setup` and stop. `documents/linkedin-contacts.csv` must exist; otherwise tell the user to export their LinkedIn contacts (Settings, Data privacy, Get a copy of your data, Connections) and save the CSV there, then stop.
 
-Load `config/profile.json` (`target_tracks`, `geo_preferences`, `hard_gates`, experience) and `cv/main_example.tex`.
+Load `config/profile.json` (`target_tracks`, `geo_preferences`, `hard_gates`, experience, skills). `cv/main_example.tex` holds only placeholder example data; do not read candidate facts from it.
 
 ### Step 1: Select Contacts and Extract Companies
 

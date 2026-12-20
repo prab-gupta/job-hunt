@@ -1,5 +1,5 @@
 ---
-framework_version: 1.2.0
+framework_version: 1.2.1
 ---
 
 # Application Form Fields
@@ -82,10 +82,10 @@ Include:
 When an agent types these answers into the portal itself, the browser gates in `AGENTS.md` apply, in this order:
 
 1. `python3 tools/browser_guard.py acquire --holder <agent>` (CDP preflight + lease). `cdp_unreachable`: park `needs_you` / `other`. `cdp_lease_held`: another session is driving Chrome, do not start a second one.
-2. `python3 tools/browser_guard.py stage <doc_gate-approved pdf> --url <posting> --company <co> --role <role>` and upload only the staged `cv_<company>_<role>_<sha8>.pdf`. Before submit, check the `<input type="file">` (or the ATS's attached-file label) shows that exact filename.
+2. `python3 tools/browser_guard.py stage <doc_gate-approved pdf> --url <posting> --company <co> --role <role>` and upload only the staged `cv_<company>_<role>_<sha8>.pdf` (a gated cover letter is staged the same way as `cover_..._<sha8>.pdf`). Before submit, check the `<input type="file">` (or the ATS's attached-file label) shows that exact filename.
 3. Fill fields only from `config/profile.json` and this file's grounded text. LinkedIn/GitHub URLs start with `https://`. Required fields are never blank; a required fact that is not in the profile parks the row instead of a guess.
 4. `python3 tools/browser_guard.py validate <payload.json> --url <posting> --company <co> --role <role>` on the filled form. Refused = do not submit. A one-time/verification code is typed and dropped, never kept in `answer_bank` or the profile. A captcha is `pending` until the human clears it.
-5. Submit, then `release --token <t>`. Pass the three receipt ids (`doc_gate`, `stage_verified_upload`, `validate_form_payload`) with the `no_confirm` tracker update.
+5. Submit, then `release --token <t>`. Pass the receipt ids (the CV's `doc_gate` and `stage_verified_upload`, plus `validate_form_payload`; with an uploaded cover letter also its two receipts and `cover_letter_required: true`) with the `no_confirm` tracker update.
 
 ## Verification before handing it over
 

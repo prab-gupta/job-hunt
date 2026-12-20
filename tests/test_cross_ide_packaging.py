@@ -49,9 +49,12 @@ class Packaging(unittest.TestCase):
 
     def test_canonical_skills_do_not_link_into_claude_skills(self):
         # Canonical skills (and their parity copies) must point at .agents/skills, never at the copy tree.
-        for name in ("apply-auditor", "coordinator", "needs-you-drainer", "sweeper", "upskill", "job-scraper"):
-            text = (ROOT / ".agents/skills" / name / "SKILL.md").read_text(encoding="utf-8")
-            self.assertNotIn(".claude/skills", text, name)
+        files = [p for p in (ROOT / ".agents/skills").rglob("*")
+                 if p.is_file() and "node_modules" not in p.parts and p.suffix in {".md", ".py", ".ts", ".json"}]
+        self.assertTrue(any(p.name == "SKILL.md" for p in files))
+        for path in files:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            self.assertNotIn(".claude/skills", text, path.relative_to(ROOT))
 
     def test_no_symlinks_in_skill_trees(self):
         for tree in (".agents/skills", ".claude/skills"):

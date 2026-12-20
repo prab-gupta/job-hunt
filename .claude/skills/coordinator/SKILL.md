@@ -28,7 +28,7 @@ Every tracker read and write goes through the `tracker` server: MCP when connect
 
 The server is the only CSV writer; `sync_tracker.py` maintenance commands (`copy-paths`, `regenerate-view`, `streamline`) take the same lock. No agent edits the CSV directly. Never commit `loop/.applications.lock`, `loop/.needs-you-claims.json`, `loop/.gate-receipts/`, `loop/.tracker-receipts.json`, or anything under `.secrets/`.
 
-Browser work is one agent at a time, attached to Chrome at `127.0.0.1:9222`. Never launch a new Chrome.
+Browser work is one agent at a time under the CDP lease (`python3 tools/browser_guard.py acquire --holder <agent>`), attached to the Chrome already running at `CDP_URL` (default `127.0.0.1:9222`). Never launch a new Chrome.
 
 ## State machine
 
@@ -49,7 +49,7 @@ Browser work is one agent at a time, attached to Chrome at `127.0.0.1:9222`. Nev
 2. Sweeper proposes rows. Drop any key already in the CSV. Do not reopen `submitted` or `skipped`.
 3. Tracker-keeper appends the survivors, copies the three paths, regenerates `docs/needs-you.md`.
 4. Drainer claims with `next_needs_you`, one try per row, and releases the claim. Parked-question rows are not in that queue. On a login or account-required ATS blocker, it creates or reuses the portal account with the one password in `JOBS_ACCOUNT_PASSWORD`, verifies via Gmail, and continues. It does not generate a password per portal.
-5. Drainer does not set `submitted`. After a real ATS accept it keeps `needs_you` with blocker `no_confirm`, the acceptance evidence in `notes`, and the three gate receipt ids in `gate_receipts`.
+5. Drainer does not set `submitted`. After a real ATS accept it keeps `needs_you` with blocker `no_confirm`, the acceptance evidence in `notes`, and the gate receipt ids in `gate_receipts` (CV `doc_gate` + its staged upload + `validate_form_payload`; plus the cover pair and `cover_letter_required: true` when a cover letter was uploaded).
 6. After each batch, the auditor runs its own retrieval route: `search_rows` with `status=needs_you` and `blocker=no_confirm`, then Gmail for a role-specific confirmation. A confirmation goes to `update_row` as a structured `email_receipt`; the server sets `submitted`, `date_applied`, and the `gmail:` note. No confirmation leaves `needs_you` / `no_confirm`. A thanks page is not enough. Do not resubmit a role just because its email is missing. There is no `confirmed` status.
 7. Tracker-keeper commits. On a cloud checkout that commit stays on the working branch and opens a pull request against `main`. Never force-push. Never push `main` from a cloud agent.
 8. Call `sync_paths` and `regenerate_needs_you` once as the batch proof.

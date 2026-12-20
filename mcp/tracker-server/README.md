@@ -54,10 +54,10 @@ Receipt file, `gate-receipt/v1` (UTF-8 JSON; its bytes hash to the file name):
 | `url`, `company`, `role` | The tracker row. Their dedupe key must equal the row's key (so pass the row's `url`; company + role only for a row with no URL) |
 | `created_at` | ISO 8601 with timezone. Not older than 24 h, not more than 5 min in the future |
 | `artifact_sha256` | sha256 hex of what the gate checked: the compiled PDF (`doc_gate`), the staged copy (`stage_verified_upload`), the form payload (`validate_form_payload`) |
-| `kind` | Optional, `doc_gate` and `stage_verified_upload` only: `cv` or `cover`. Missing means `cv` (legacy receipts; current `doc_gate` output). Any other value is refused |
+| `kind` | `doc_gate` and `stage_verified_upload` only: `cv` or `cover`. `tools/doc_gate.py` writes it, and `tools/browser_guard.py stage` copies it from the matched `doc_gate` receipt. Missing means `cv` (older receipts). Any other value is refused |
 | `artifact_path` | Repo-relative path of that file. Required for `doc_gate` and `stage_verified_upload`, optional for `validate_form_payload`. The server re-hashes it now, so an artifact changed after its gate fails |
 
-Every `stage_verified_upload` `artifact_sha256` must equal a `doc_gate` `artifact_sha256`: the uploaded file is the gated file, not a default CV. The bundle must contain a `cv`-kind `doc_gate` receipt and a `cv`-kind `stage_verified_upload` of that same file, so a cover-only bundle is refused. A cover letter is required only when the call passes `cover_letter_required: true` (default `false`, since many ATS forms have no cover-letter field); then a `cover`-kind `doc_gate` receipt and a `cover`-kind staged upload of it are required too. Until `doc_gate` writes `kind`, its receipts count as `cv`. Optional `accepted_at` (ISO 8601 with timezone) is the ATS acceptance time; it may not be earlier than the newest receipt or later than now, and defaults to now. The server records the acceptance and receipt ids in gitignored `loop/.tracker-receipts.json`.
+Every `stage_verified_upload` `artifact_sha256` must equal a `doc_gate` `artifact_sha256`: the uploaded file is the gated file, not a default CV. The bundle must contain a `cv`-kind `doc_gate` receipt and a `cv`-kind `stage_verified_upload` of that same file, so a cover-only bundle is refused. A cover letter is required only when the call passes `cover_letter_required: true` (default `false`, since many ATS forms have no cover-letter field); then a `cover`-kind `doc_gate` receipt and a `cover`-kind staged upload of it are required too. Receipts without `kind` count as `cv`. Optional `accepted_at` (ISO 8601 with timezone) is the ATS acceptance time; it may not be earlier than the newest receipt or later than now, and defaults to now. The server records the acceptance and receipt ids in gitignored `loop/.tracker-receipts.json`.
 
 ## Email receipt (`submitted`)
 
@@ -114,7 +114,7 @@ Restart Claude Code in this directory. The server is named `tracker`.
 
 Reload the window. In Cursor Settings, MCP, `tracker` should list the eight tools.
 
-If either client starts the process from another working directory, the server still finds the repo from its own file path. `TRACKER_ROOT` overrides that path for tests only. Do not point it at a second copy of the tracker.
+If either client starts the process from another working directory, the server still finds the repo from its own file path. `TRACKER_ROOT` overrides that path: the tests and the harness use it for temp trackers, and the Claude Code plugin manifest (`.claude-plugin/plugin.json`) sets it to `${CLAUDE_PROJECT_DIR}` so a plugin install reads your project's tracker. Do not point it at a second copy of the tracker.
 
 ## Fallback
 
@@ -125,6 +125,6 @@ python3 mcp/tracker-server/server.py call search_rows '{"status": "needs_you", "
 python3 mcp/tracker-server/server.py call update_row '{"match_url": "https://...", "notes": "...", "actor": "needs-you-drainer"}'
 ```
 
-Exit code 0 prints the JSON result; 1 means the server refused the change (the reason is on stderr).
+Exit code 0 prints the JSON result; 1 means the server refused the change (the reason is on stderr); 2 means the arguments were not a JSON object.
 
 On stdio, a malformed message (non-object JSON, non-object `params`) gets a JSON-RPC error, and an unexpected failure inside a tool (bad argument type, missing CSV, IO error) returns an `isError` result with a short message (traceback on stderr only). Neither ends the server. CSV, mirror, view and JSON state files are written tmp + fsync + rename, so a crash mid-write leaves the previous file intact.

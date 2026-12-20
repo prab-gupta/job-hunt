@@ -30,7 +30,7 @@ Working files live in the gitignored `documents/applications/<company>_<role>/` 
 
 ### Step 0: Check Prerequisites
 
-`config/profile.json` must exist; otherwise tell the user to run `/setup` and stop. The resume source is `cv/main_example.tex` plus `config/profile.json` (`experience[]`, `education[]`, `forbidden_claims`, `canonical_employers`, `cv_expected_pages`). If `$ARGUMENTS` is a URL continue; otherwise ask for one.
+`config/profile.json` must exist; otherwise tell the user to run `/setup` and stop. The resume source is `config/profile.json` (`experience[]`, `education[]`, `forbidden_claims`, `canonical_employers`, `cv_expected_pages`), rendered through `templates/cv/ats_clean/template.tex`; `cv/main_example.tex` holds only placeholder example data. If `$ARGUMENTS` is a URL continue; otherwise ask for one.
 
 ### Step 1: Get Job Details
 

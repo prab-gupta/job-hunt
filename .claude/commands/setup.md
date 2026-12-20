@@ -10,7 +10,7 @@ Run `./setup.sh` (idempotent). It creates, only when missing:
 - `config/profile.json` from `config/profile.example.json`
 - `applications.csv`, `data/csvs/applications.csv`, `loop/applications.csv` from `templates/applications_template.csv` (header only)
 
-It also checks `python3`, `tectonic`, `xelatex` and `pdfinfo`. If `xelatex` is missing, tell the user cover letters will not compile until TeX Live/MacTeX is installed.
+It also checks `python3`, `tectonic`, `xelatex` and `pdfinfo`, and installs the portal CLI dependencies with bun (or npm); it exits non-zero when one of those installs fails (no bun/npm at all is only a warning). If `xelatex` is missing, tell the user cover letters will not compile until TeX Live/MacTeX is installed.
 
 `$ARGUMENTS` may contain `--section <name>` (identity, experience, education, skills, preferences, env). Then skip to that section of Step 3.
 

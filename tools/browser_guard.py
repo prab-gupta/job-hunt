@@ -32,7 +32,8 @@ payload's sha256, never its values.
 stage: copies a PDF whose sha256 matches a passing, fresh doc_gate receipt for this row
 into the upload dir (BROWSER_UPLOAD_DIR, default browser_sandbox/uploads/, must resolve
 inside the repo so the tracker can re-hash it) as <kind>_<company>_<role>_<sha8>.pdf,
-and mints a stage_verified_upload receipt. Then verify the ATS file input shows that
+and mints a stage_verified_upload receipt carrying the doc_gate receipt's `kind` (a --kind
+that disagrees with it is refused). Then verify the ATS file input shows that
 filename before submit.
 
 Exit 0 = ok, 1 = refused/failed, 2 = bad usage. Receipts: mcp/tracker-server/README.md.
@@ -330,7 +331,8 @@ def _slug(text: str) -> str:
 
 
 def _doc_gate_receipt(root: Path, sha: str, row: dict, now: datetime):
-    """Id of a passing, fresh doc_gate receipt for this row whose artifact still hashes to sha."""
+    """(id, kind) of a passing, fresh doc_gate receipt for this row whose artifact still hashes
+    to sha, or (None, reason). A receipt without `kind` is a cv (legacy, as in the tracker)."""
     server = _server()
     want = server.tracker.dedupe_key(row)
     reason = "no doc_gate receipt matches this PDF's sha256 (run tools/doc_gate.py on it first)"
@@ -356,17 +358,20 @@ def _doc_gate_receipt(root: Path, sha: str, row: dict, now: datetime):
             elif not artifact.is_relative_to(root) or not artifact.is_file() or \
                     hashlib.sha256(artifact.read_bytes()).hexdigest() != sha:
                 reason = "the gated PDF changed since doc_gate ran"
+            elif body.get("kind", "cv") not in doc_gate.KINDS:
+                reason = "the matching doc_gate receipt has an unknown kind"
             else:
-                return path.stem, None
+                return path.stem, body.get("kind", "cv")
     return None, reason
 
 
-def stage_verified_upload(pdf, url: str = "", company: str = "", role: str = "", root=None, kind: str = "cv",
-                          upload_dir=None, now: datetime | None = None) -> dict:
+def stage_verified_upload(pdf, url: str = "", company: str = "", role: str = "", root=None,
+                          kind: str | None = None, upload_dir=None, now: datetime | None = None) -> dict:
+    """kind defaults to the matched doc_gate receipt's kind; a different explicit kind is refused."""
     root = _root(root)
     now = now or datetime.now(timezone.utc)
     fail = lambda *v: {"ok": False, "violations": list(v), "receipt_id": None, "path": None}  # noqa: E731
-    if kind not in doc_gate.KINDS:
+    if kind is not None and kind not in doc_gate.KINDS:
         return fail(f"kind must be one of {doc_gate.KINDS}")
     if not (_slug(company) and _slug(role)):
         return fail("company and role are required (they name the staged file)")
@@ -382,9 +387,13 @@ def stage_verified_upload(pdf, url: str = "", company: str = "", role: str = "",
     if not data.startswith(b"%PDF-"):
         return fail(f"{src.name} is not a PDF")
     sha = hashlib.sha256(data).hexdigest()
-    gate_id, reason = _doc_gate_receipt(root, sha, {"url": url or "", "company": company or "", "role": role or ""}, now)
+    gate_id, gated_kind = _doc_gate_receipt(root, sha, {"url": url or "", "company": company or "", "role": role or ""}, now)
     if gate_id is None:
-        return fail(reason)
+        return fail(gated_kind)
+    if kind is not None and kind != gated_kind:
+        return fail(f"--kind {kind} does not match the doc_gate receipt (kind {gated_kind}); "
+                    f"stage the PDF that doc_gate passed as {kind}")
+    kind = gated_kind
     raw = Path(upload_dir or os.environ.get("BROWSER_UPLOAD_DIR") or DEFAULT_UPLOAD_DIR).expanduser()
     target = (raw if raw.is_absolute() else root / raw).resolve()
     if not target.is_relative_to(root):
@@ -400,7 +409,7 @@ def stage_verified_upload(pdf, url: str = "", company: str = "", role: str = "",
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
     os.replace(tmp, dest)  # replaces a symlink at dest, never writes through it
-    rid = doc_gate.write_receipt(root, True, dest, url, company, role, [], gate="stage_verified_upload")
+    rid = doc_gate.write_receipt(root, True, dest, url, company, role, [], gate="stage_verified_upload", kind=kind)
     if rid is None:
         return fail(f"{dest} is outside {root}; no receipt minted")
     return {"ok": True, "violations": [], "receipt_id": rid, "path": str(dest), "filename": name,
@@ -435,7 +444,8 @@ def main(argv=None) -> int:
     cmd("preflight").add_argument("--cdp-url", default=None)
     p = cmd("stage", row=True)
     p.add_argument("pdf", type=Path)
-    p.add_argument("--kind", choices=doc_gate.KINDS, default="cv")
+    p.add_argument("--kind", choices=doc_gate.KINDS, default=None,
+                   help="optional check; default: the kind on the matched doc_gate receipt")
     p.add_argument("--upload-dir", default=None)
     cmd("validate", row=True).add_argument("payload", type=Path)
     args = parser.parse_args(argv)

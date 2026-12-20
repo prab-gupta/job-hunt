@@ -434,7 +434,7 @@ def happy_path(ctx: Ctx, d: dict) -> None:
     receipts = [cv_gate["receipt_id"], cover_gate["receipt_id"], staged["cv"]["receipt_id"],
                 staged["cover"]["receipt_id"], step1["receipt_id"], final["receipt_id"]]
     ok, msg = t.call("add_row", **row, status="needs_you", blocker="no_confirm", gate_receipts=receipts,
-                     accepted_at=accepted_at)
+                     accepted_at=accepted_at, cover_letter_required=True)
     expect(ok, f"tracker refused a receipt-backed no_confirm: {msg}")
     ok, _ = t.call("update_row", match_url=url, notes=f"verification code {otp}", actor="needs-you-drainer")
     expect(not ok, "tracker stored a one-time code in notes")

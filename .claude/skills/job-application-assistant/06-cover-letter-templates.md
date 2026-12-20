@@ -1,5 +1,5 @@
 ---
-framework_version: 1.1.0
+framework_version: 1.1.1
 ---
 
 # Cover Letter Templates and Tailoring Guide
@@ -17,16 +17,16 @@ Cover letters use a custom LaTeX document class (`cover.cls`) with Lato/Raleway 
 ### Compile and gate command
 
 ```bash
-python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url>
+python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url> --company <company> --role <role>
 ```
 
-The gate runs `xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error` with `openin_any=p` from `cover_letters/` (so `cover.cls` and `OpenFonts/fonts/raleway/` resolve), then rejects: a page count other than exactly 1, a missing-font warning in the log (e.g. `Raleway-Medium` not found), unreplaced `[...]` placeholders, an unescaped `%` (write `\%`), any `forbidden_claims` entry, and TeX file-I/O primitives (`\input`, `\include`, `\openin`, `\openout`, `\read`, `\write`, `\immediate`, `\catcode`, `\def`, `\let`). Escape `\ { } ~ ^ % & $ # _` in prose. Exit 0 writes the gate receipt the tracker needs; upload only that PDF.
+The gate runs `xelatex -no-shell-escape -interaction=nonstopmode -halt-on-error` with `openin_any=p` from `cover_letters/` (so `cover.cls` and `OpenFonts/fonts/raleway/` resolve), then rejects: a page count other than exactly 1, a missing-font warning in the log (e.g. `Raleway-Medium` not found), unreplaced `[...]` placeholders, an unescaped `%` (write `\%`), any `forbidden_claims` entry, a PDF text that does not name the `--company` and `--role` given (a wrong-company letter), TeX file-I/O primitives (`\input`, `\include`, `\openin`, `\openout`, `\read`, `\write`, `\immediate`, `\catcode`, `\def`, `\let`, ...) and file-I/O packages (`catchfile`, `filecontents`, `csvsimple`, `datatool`, `pdfpages`, `attachfile`, `embedfile`, `subfiles`). `cover.cls` itself is scanned for the same primitives. Escape `\ { } ~ ^ % & $ # _` in prose. Exit 0 writes the gate receipt (`"kind": "cover"`) the tracker needs; upload only that PDF, staged with `python3 tools/browser_guard.py stage`.
 
 ## Compile-and-Inspect Loop (MANDATORY)
 
 After writing the cover letter and before presenting to the user, always compile and visually inspect the PDF. Iterate until the layout is clean:
 
-1. Run `python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url>`
+1. Run `python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url> --company <company> --role <role>`
 2. Confirm it exits 0 (exactly 1 page, no font warnings, no violations)
 3. Read the PDF via the Read tool and visually check: signature fits at the bottom, no text cut off, bullet font matches body
 

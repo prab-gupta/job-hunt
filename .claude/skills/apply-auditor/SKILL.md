@@ -31,7 +31,7 @@ You are the only skill that sets `submitted`. Set it only when the Gmail confirm
 
 ## Gmail
 
-The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present; `CANDIDATE_EMAIL` in `config/.env` is the legacy fallback). This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
+The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present; `CANDIDATE_EMAIL` in the root `.env` is the fallback). This is the application confirmation, not the account-verification mail the drainer already used. Query the company name plus application words. Example shape:
 
 `to:<candidate email> newer_than:14d "<company>" (application OR applied OR thank OR received OR candidature)`
 
@@ -56,7 +56,7 @@ Map the message you read onto `email_receipt`. Do not retype or guess any of the
 | `company`, `role` | the tracker row's `company` and `role` |
 | `snippet` | the body line that names the role or requisition (needed when the subject does not name the role) |
 
-The server refuses the receipt when the mail predates the recorded ATS acceptance, the company is not in the sender or subject, the role is not in the subject or snippet, or the same `message_id` already confirmed another row. Each refusal means: not this application's confirmation, leave `no_confirm`.
+The server refuses the receipt when the mail predates the recorded ATS acceptance, the sender is free mail (`gmail.com`, `outlook.com`, ...), the sender domain is neither the company's own (the company name is one label of the domain) nor a listed ATS notifier (`greenhouse.io`, `lever.co`, `ashbyhq.com`, `myworkday.com`, ...; full list in `mcp/tracker-server/README.md`), the company is not in the sender or subject, the role is not in the subject or snippet, the same `message_id` already confirmed another row, or a value looks like a one-time code. Each refusal means: not this application's confirmation, leave `no_confirm`.
 
 ### When Gmail tools fail
 

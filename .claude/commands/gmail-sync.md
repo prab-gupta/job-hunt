@@ -41,9 +41,10 @@ Every `get_thread` (or `get_message`) result counts as evidence **only if its se
 
 - Take the `From` header and extract the sender **address**: the part inside `<...>`, lowercased. Its domain must equal, or be a subdomain of, either:
   - the **expected company domain** (from the posting URL / the company's careers site), or
-  - a **known ATS sending domain for that row's ATS**, e.g. `greenhouse.io`, `greenhouse-mail.io`, `lever.co`, `hire.lever.co`, `ashbyhq.com`, `workablemail.com`, `workable.com`, `smartrecruiters.com`, `myworkday.com`, `teamtailor-mail.com`, `recruitee.com`, `personio.de`, `bamboohr.com`.
+  - a **known ATS sending domain for that row's ATS**: exactly the `ATS_DOMAINS` list in `mcp/tracker-server/server.py` (`greenhouse.io`, `lever.co` incl. `hire.lever.co`, `ashbyhq.com`, `workable.com`, `myworkday.com`, `myworkdayjobs.com`, `smartrecruiters.com`, `recruitee.com`, `teamtailor.com`, `bamboohr.com`, `jobvite.com`, `icims.com`, `successfactors.com`/`.eu`, `personio.de`/`.com`, `breezy.hr`, `welcomekit.co`, `welcometothejungle.com`).
+- The tracker server re-checks this itself and is the final word: for a company domain it requires the company name (legal suffixes dropped, non-alphanumerics stripped) to equal one label of the sender domain. A sending domain that is not on that list (for example `greenhouse-mail.io`, `workablemail.com`, `teamtailor-mail.com`) is refused; treat that confirmation as missing and propose adding the domain to `ATS_DOMAINS` in a reviewed change.
 - The display name is NEVER trusted: `From: "Acme Careers" <noreply@attacker.example.com>` is rejected no matter what the name says.
-- Free-mail domains (`gmail.com`, `outlook.com`, `yahoo.com`, `hotmail.com`) never count.
+- Free-mail domains (`gmail.com`, `googlemail.com`, `outlook.com`, `hotmail.com`, `live.com`, `yahoo.com`, `icloud.com`, `me.com`, `proton.me`, `protonmail.com`, `aol.com`) never count; the server refuses them.
 - The `email_receipt.sender` passed to `update_row` must be the full `From` header including the address.
 - A mismatch means "not this application's mail": leave the row unchanged and list the email under "Needs your eyes" in the Step 6 summary.
 

@@ -9,7 +9,7 @@ Canonical skills live in `.agents/skills/`; `.claude/skills/` holds parity-check
 
 [AGENT-INSTRUCTIONS.md](../../AGENT-INSTRUCTIONS.md) sections 3-4 own salary, CV blocks, dedupe, and form limits. Read them before any application form.
 
-Browser agents run one at a time. LinkedIn and GitHub URLs use an `https://` prefix. Required text areas stay filled. Stop on a CAPTCHA and hand it to the candidate.
+Browser agents run one at a time under the CDP lease (`python3 tools/browser_guard.py acquire --holder <agent>`); `ARCHITECTURE.md` describes every gate. LinkedIn and GitHub URLs use an `https://` prefix. Required text areas stay filled. Stop on a CAPTCHA and hand it to the candidate.
 
 ## Use these
 

@@ -17,12 +17,12 @@ Use the `tracker` MCP server when it is connected. Call `sync_paths` and `regene
 
 If no MCP client is connected, call the same validated tools from a shell: `python3 mcp/tracker-server/server.py call <tool> '<json>'`. Never hand-edit `applications.csv`; that path skipped every status and receipt check and is retired.
 
-`data/csvs/applications.csv` and `loop/applications.csv` are byte copies of the root file. Write the root file, then copy those bytes onto the other two. Use `.claude/skills/tracker-keeper/sync_tracker.py`.
+`data/csvs/applications.csv` and `loop/applications.csv` are byte copies of the root file. Write the root file, then copy those bytes onto the other two. Use `.agents/skills/tracker-keeper/sync_tracker.py`.
 
 ## Read first
 
 1. Read `applications.csv` before any edit.
-2. Run `python3 .claude/skills/tracker-keeper/sync_tracker.py check`.
+2. Run `python3 .agents/skills/tracker-keeper/sync_tracker.py check`.
 3. If the three paths are not byte-identical, stop and report the three sha256 values. Do not pick a winner and do not copy one over the others.
 4. Candidate facts, salary figures for forms, and hard gates are in `AGENT-INSTRUCTIONS.md` sections 2-5. Do not invent experience, salary, notice period, or visa claims. Facts in a row belong in `notes` and `blocker` only.
 
@@ -69,7 +69,7 @@ Leave `salary_or_rate` blank unless the posting or the submitted form stated a f
 Row changes go through `add_row` / `update_row` (MCP or `python3 mcp/tracker-server/server.py call <tool> '<json>'`). The server and the `sync_tracker.py` maintenance commands take `loop/.applications.lock` themselves (stale dead-PID or aged locks are cleared automatically); never create or delete it.
 
 1. Write rows with `add_row` / `update_row`. They sync the three paths and the view.
-2. For bulk repair, run `python3 .claude/skills/tracker-keeper/sync_tracker.py streamline` (it takes the lock, merges, copies, regenerates).
+2. For bulk repair, run `python3 .agents/skills/tracker-keeper/sync_tracker.py streamline` (it takes the lock, merges, copies, regenerates).
 3. Run `check` again. Report row counts per status.
 
 `docs/needs-you.md` is a view of `status=needs_you`, grouped by blocker type. Login/account rows the drainer can clear are first. Captcha rows are last. The You column is one line for the candidate only where a human must act. Do not edit the view by hand. Do not treat it as a database. Regenerate it with `sync_tracker.py regenerate-view` after every CSV write. `streamline` merges duplicate keys, reclassifies blockers, copies the three CSV paths, and regenerates the view.
@@ -92,7 +92,7 @@ In a cloud checkout, do not push `main`. Commit the working branch and open a pu
 
 These are local uncommitted edits on the candidate's machine when they appear:
 
-- `.claude/skills/job-application-assistant/01-candidate-profile.md`
+- `.agents/skills/job-application-assistant/01-candidate-profile.md` and its parity copy
 - `loop/outreach.csv`
 - `loop/queue.csv`
 - `scripts/apply_easy_apply.js`

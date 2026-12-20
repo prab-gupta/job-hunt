@@ -69,7 +69,7 @@ Whenever the application form has a cover-letter field, required or optional, wr
 
 `python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url> --company <co> --role <role>`
 
-It compiles with `xelatex -no-shell-escape` (`openin_any=p`, from `cover_letters/`) and passes only an exactly 1-page letter with no missing fonts, placeholders, unescaped `%`, forbidden claims or TeX file-I/O primitives. Upload only a PDF that passed, via `python3 tools/browser_guard.py stage <pdf> --url ... --company ... --role ... --kind cover`.
+It compiles with `xelatex -no-shell-escape` (`openin_any=p`, from `cover_letters/`) and passes only an exactly 1-page letter that names the row's company and role, with no missing fonts, placeholders, unescaped `%`, forbidden claims, TeX file-I/O primitives or file-I/O packages. Upload only a PDF that passed, via `python3 tools/browser_guard.py stage <pdf> --url ... --company ... --role ... --kind cover`.
 
 Save a plain-text copy to `documents/applications/<company>_<role>/cover-letter.md` and present the user with the full text, a brief note on which achievements were highlighted and why, and the saved paths.
 

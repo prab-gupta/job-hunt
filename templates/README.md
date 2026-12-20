@@ -1,6 +1,6 @@
 # Custom Templates
 
-This folder holds user-registered templates (LaTeX, Typst, or any other toolchain with a declared compile command), managed by the `/add-template` command. The framework works out of the box with its stock templates (moderncv for CVs, `cover.cls` for cover letters) — this folder only gets content when you register your own.
+This folder holds user-registered templates (LaTeX, Typst, or any other toolchain with a declared compile command), managed by the `/add-template` command. The framework works out of the box with its stock templates: `templates/cv/ats_clean/` for CVs (hydrated by `scripts/generate_canonical_cv.py`, compiled with `tectonic`), `cover_letters/cover.cls` for cover letters (compiled with `xelatex`), plus the tracker header `templates/applications_template.csv`. `cv/main_example.tex` is a standalone moderncv example. Templates you register land next to `ats_clean/`.
 
 ## Layout
 

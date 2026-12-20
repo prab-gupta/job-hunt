@@ -6,44 +6,45 @@
 
 ## Overview
 
-This repository turns AI agents into an end-to-end autonomous job application engine. It handles role discovery across global and local portals, evaluates fit, generates tailored ATS-compliant LaTeX CVs and cover letters, automates browser submissions via Chrome DevTools Protocol (CDP), and audits confirmation emails via Gmail MCP.
+This repository turns a coding agent (Claude Code, Cursor, Codex, Antigravity) into a job
+application pipeline: portal search, fit evaluation, tailored LaTeX CVs and cover letters,
+form filling through the Chrome you already run (CDP), and confirmation audits through a
+Gmail MCP you install. Deterministic Python gates sit between the steps and a tracker MCP
+server refuses state changes that skipped them. Full flow, trust boundaries and failure
+modes: [ARCHITECTURE.md](ARCHITECTURE.md). Onboarding a fresh clone with an agent:
+[SETUP-PROMPT.md](SETUP-PROMPT.md).
 
 ```
-+-------------+     +-------------------+     +-------------------------+
-|   /scrape   | --> |     Evaluation    | --> |    Tailored LaTeX CV    |
-| (Portal CLI)|     | (Fit Score 0-100) |     |  (Tectonic, 2-page ATS) |
-+-------------+     +-------------------+     +-------------------------+
-                                                           |
-                                                           v
-+-------------+     +-------------------+     +-------------------------+
-| Gmail Audit | <-- |  Tracker FastMCP  | <-- |    Browser Submissions  |
-| (Gmail MCP) |     | (Dedupe & Claims) |     | (CDP Port 9222 / 9223)  |
-+-------------+     +-------------------+     +-------------------------+
++---------------+    +-------------------------+    +------------------------------+
+|  /scrape      | -> | posting_guard sanitize  | -> | tailored CV (tectonic) and   |
+|  portal CLIs  |    | hard_gates              |    | cover letter (xelatex)       |
++---------------+    +-------------------------+    | -> doc_gate receipts         |
+                                                    +------------------------------+
+                                                                   |
+                                                                   v
++---------------+    +-------------------------+    +------------------------------+
+| apply-auditor | <- | tracker MCP server      | <- | browser_guard lease, stage,  |
+| Gmail receipt |    | no_confirm needs gate   |    | validate; submit in the      |
+| -> submitted  |    | receipts                |    | Chrome at CDP_URL            |
++---------------+    +-------------------------+    +------------------------------+
 ```
 
 ---
 
 ## Key Features
 
-1. **Autonomous Multi-Agent Architecture**:
-   - `sweeper`: Discovers matching roles and stages them into the tracker without applying.
-   - `needs-you-drainer`: Works through login/account-required portals, registers with a secure shared password, and navigates complex ATS forms.
-   - `apply-auditor`: Verifies submitted status exclusively through official Gmail confirmation receipts.
-   - `tracker-keeper`: Guarantees atomic deduplication, URL normalization, and CSV sync.
-   - `coordinator`: Orchestrates agents to prevent collision.
-2. **Deterministic FastMCP Tracker Server**:
-   - Built on standard library Python (`mcp/tracker-server/server.py`) with 0 external dependencies.
-   - Automated locking (`loop/.applications.lock`), session claim leasing, and status transitions.
-3. **CDP & Chrome Automation**:
-   - Native integration with existing running Chrome via Chrome DevTools Protocol (`127.0.0.1:9222`).
-   - Automated handling of file upload dialogs, multi-step ATS flows (Workday, Greenhouse, Lever, Ashby, LinkedIn EasyApply).
-4. **Bespoke LaTeX CV Generation**:
-   - 100% hallucination-free tailoring using baseline templates (`tectonic` compiler).
-   - Strict 2-page constraint enforcement via `pdfinfo`.
-   - Automated negative checks for forbidden claims and facts.
-5. **Zero Data Leakage & Supply-Chain Guards**:
-   - Strict `.gitignore` prevents committing personal data, generated PDFs, or credentials.
-   - Built-in supply-chain guard verification (`tools/security_guards.py`).
+1. **Skills with one job each** (`.agents/skills/`):
+   - `sweeper`: finds matching roles and adds them to the tracker without applying.
+   - `needs-you-drainer`: works the `needs_you` queue, creates portal accounts with the one shared `JOBS_ACCOUNT_PASSWORD`, fills and submits forms.
+   - `apply-auditor`: the only actor that sets `submitted`, from a structured Gmail `email_receipt`.
+   - `tracker-keeper`: dedupe and repair of the tracker, the only skill that commits.
+   - `coordinator`: routes a pass across the four.
+2. **Tracker MCP server** (`mcp/tracker-server/server.py`, standard-library Python, stdio JSON-RPC, no dependencies):
+   - Per-operation lock (`loop/.applications.lock`), claim leases with TTL and attempt cooldown, validated status transitions.
+   - `no_confirm` requires `doc_gate`, `validate_form_payload` and `stage_verified_upload` receipts; `submitted` requires an email receipt from the company's or a listed ATS domain.
+3. **Browser through CDP**: attaches only to the Chrome already running at `CDP_URL` (default `127.0.0.1:9222`), one session at a time under a lease (`tools/browser_guard.py`).
+4. **Gated documents**: CVs hydrated from `config/profile.json` (employers, titles and dates frozen), compiled with `tectonic`; page count must be in `cv_expected_pages` (default 1 or 2 pages). Cover letters compile with `xelatex` and must be 1 page. `tools/doc_gate.py` checks forbidden claims, TeX file I/O and fonts.
+5. **Repo hygiene**: `.gitignore` rules for personal data and `tools/security_guards.py` (tracked-file PII scan, pinned permissions, MCP servers and hooks).
 
 ---
 
@@ -51,11 +52,11 @@ This repository turns AI agents into an end-to-end autonomous job application en
 
 ### 1. Prerequisites
 
-- **Python 3.11+**
-- **Node.js** (or **Bun**)
-- **Tectonic** (LaTeX engine):
+- **Python 3.11+** and **git**
+- **Bun** (portal CLIs; `npm` also works for installs) and **Node.js** (one test)
+- **Tectonic** (CVs), **XeLaTeX** (cover letters) and **poppler** (`pdfinfo` / `pdftotext`):
   ```bash
-  brew install tectonic poppler
+  brew install tectonic poppler && brew install --cask mactex-no-gui
   ```
 
 ### 2. Setup
@@ -73,7 +74,7 @@ cd job-hunt
 - Initialize `.env` from `config/.env.example`.
 - Initialize `config/profile.json` from `config/profile.example.json`.
 - Initialize `applications.csv` (plus the `data/csvs/` and `loop/` copies) from `templates/applications_template.csv`.
-- Install search CLI dependencies.
+- Install search CLI dependencies with bun or npm (exits non-zero if an install fails).
 
 ### 3. Configure Candidate Profile & Secrets
 
@@ -83,19 +84,21 @@ cd job-hunt
    JOBS_ACCOUNT_PASSWORD=YourSecureSharedPassword123!
    CANDIDATE_EMAIL=you@example.com
    ```
-2. Edit `config/profile.json` (or run `/setup` inside Claude Code) with your personal work history, target roles, education, and salary bounds.
+2. Fill `config/profile.json` with `/setup` (Claude Code) or `.agents/skills/setup/SKILL.md` in any agent: work history, target roles, education, salary bounds, hard gates. Never commit it; it is gitignored.
 
 ### 4. Start Remote Chrome
 
-Launch your daily Chrome browser with remote debugging enabled:
+Start Chrome yourself with remote debugging on the `CDP_URL` port (recent Chrome versions need a non-default profile directory for this); agents never launch a browser:
 
 ```bash
 # macOS
-/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222
+/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-job-agent"
 
 # Linux
-google-chrome --remote-debugging-port=9222
+google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.chrome-job-agent"
 ```
+
+Check it with `python3 tools/browser_guard.py preflight`.
 
 ### 5. Verify Readiness
 
@@ -117,52 +120,58 @@ python3 scripts/verify_readiness.py
 - `/rank`: Rank pending candidate leads by fit score.
 - `/upskill`: Analyze skill gaps across tracked postings.
 
-### Autonomous Daemon Pipeline
+### Tracker server
 
-Run the tracker MCP server:
+Your IDE starts the tracker from `.mcp.json` / `.cursor/mcp.json` / `.claude-plugin/plugin.json` (stdio). Without an MCP client, call the same tools from a shell:
 
 ```bash
-python3 mcp/tracker-server/server.py
+python3 mcp/tracker-server/server.py call stats '{}'
 ```
 
-The server exposes tools for agents (`stats`, `search_rows`, `next_needs_you`, `add_row`, `update_row`, `release_claim`, `regenerate_needs_you`, `sync_paths`).
+Tools: `stats`, `search_rows`, `next_needs_you`, `add_row`, `update_row`, `release_claim`, `regenerate_needs_you`, `sync_paths`. Contract: [mcp/tracker-server/README.md](mcp/tracker-server/README.md).
 
 ---
 
 ## Directory Structure
 
 ```
-├── .github/                 # CI workflow, LaTeX smoke Dockerfile, upstream won't-port list
-├── .agents/skills/          # Portable search CLI skills (jobindex, freehire, linkedin, etc.)
+├── .agents/skills/          # Canonical skills (edit here): workflow skills + six *-search portal CLIs
 ├── .claude/
-│   ├── commands/            # Slash command definitions (/apply, /scrape, /setup, etc.)
-│   └── skills/              # Agent skills and methodology
+│   ├── commands/            # Slash commands / runbooks (/apply, /setup, /rank, /gmail-sync, ...)
+│   ├── skills/              # Parity copy of .agents/skills (tools/sync_skills.py)
+│   ├── agents/              # Optional Claude Code subagent definition
+│   └── settings.json        # Pinned permission allowlist
+├── .claude-plugin/plugin.json # Claude Code plugin manifest (skills, commands, tracker MCP)
+├── .cursor/                 # mcp.json + rules/skill-routing.mdc for Cursor
+├── .github/                 # CI workflow, LaTeX smoke Dockerfile, upstream won't-port list
+├── .mcp.json                # Project MCP manifest (tracker)
+├── assets/mascot/           # README art
 ├── config/
-│   ├── .env.example         # Environment template (CDP, passwords, email)
-│   └── profile.example.json # Structured candidate facts and forbidden claim rules
-├── cv/
-│   └── main_example.tex     # Baseline ATS moderncv template
-├── cover_letters/
-│   ├── cover.cls            # XeLaTeX cover letter document class
-│   └── cover_example.tex    # Baseline cover letter template
-├── mcp/
-│   └── tracker-server/      # FastMCP stdlib Python application tracker server
+│   ├── .env.example         # CDP_URL, JOBS_ACCOUNT_PASSWORD, CANDIDATE_EMAIL template
+│   └── profile.example.json # Candidate profile schema with placeholder data
+├── cover_letters/           # cover.cls, cover_example.tex, bundled OpenFonts
+├── cv/main_example.tex      # Standalone moderncv example (CI smoke)
+├── job_scraper/             # Scraper state folder (contents gitignored)
+├── mcp/tracker-server/      # server.py, test_tracker.py, README.md
 ├── scripts/
-│   ├── apply_easy_apply.js  # LinkedIn EasyApply automation via CDP
-│   ├── generate_canonical_cv.py # Renders an AI-tailored CV from config/profile.json, then runs doc_gate
-│   └── verify_readiness.py  # Health check & test runner
-├── templates/
-│   ├── applications_template.csv # Empty tracker schema
-│   └── cv/ats_clean/        # ATS CV skeleton (tectonic, optional photo)
-├── tests/                   # Root unittest suite; tests/harness/ = offline headless trials
-├── tools/
-│   ├── doc_gate.py          # CV/cover-letter fact, LaTeX, font and page gate; mints gate receipts
-│   ├── verify_pdf.py        # Page count + UTF-8 text-layer check
-│   └── security_guards.py   # Supply-chain and personal data leak guards
-├── AGENTS.md                # Multi-agent operating guidelines
-├── AGENT-INSTRUCTIONS.md    # Agent instruction contract & status specifications
-├── setup.sh                 # 1-step installation script
-└── README.md                # Documentation
+│   ├── apply_easy_apply.js  # LinkedIn Easy Apply upload helper
+│   ├── generate_canonical_cv.py # Tailoring JSON + profile -> CV .tex -> doc_gate
+│   └── verify_readiness.py  # One-pass readiness check
+├── templates/               # applications_template.csv, templates/cv/ats_clean/ (CV template), README.md
+├── tests/                   # Root unittest suite + apply_easy_apply.test.js; tests/harness/ = offline trials
+├── tools/                   # posting_guard, hard_gates, doc_gate, verify_pdf, browser_guard,
+│                            # security_guards, lint_skills, sync_skills, check_framework_version,
+│                            # check_upstream_updates, upstream_triage, robots_check,
+│                            # convert_salary_excel (+ README_SALARY_TOOL.md)
+├── salary_lookup.py         # Salary lookup CLI
+├── setup.sh                 # Bootstrap: .env, profile, tracker CSVs, CLI deps
+├── AGENTS.md                # Agent operating rules (entry point for every IDE)
+├── AGENT-INSTRUCTIONS.md    # Policy: tracker router, status contract, standing rules
+├── AGENT-PROMPTS.md         # Saved sweep prompts
+├── ARCHITECTURE.md          # End-to-end flow, receipts, trust boundaries
+├── SETUP-PROMPT.md          # Paste-in onboarding prompt for any agent
+├── CHANGELOG.md, CONTRIBUTING.md, SECURITY.md, LICENSE
+└── README.md
 ```
 
 ---
@@ -174,14 +183,14 @@ It needs no API keys, no LLM and no network: the ATS and the mailbox are local m
 
 ```bash
 python3 tools/security_guards.py                 # tracked-file PII/secret scan, hooks, MCP + .gitignore rules
-python3 tools/lint_skills.py                     # skill frontmatter, .agents/.claude copy parity, markdown links
-python3 tools/check_framework_version.py         # methodology edits bump framework_version
+python3 tools/lint_skills.py                     # skill frontmatter, .agents vs .claude skill parity, markdown links
+python3 tools/check_framework_version.py         # methodology edits bump framework_version (--base REF or CHECK_BASE_REF)
 python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'   # tracker MCP rules and receipts
-python3 -m unittest discover -s tests            # root tests, doc/browser/posting gates, harness tests
+python3 -m unittest discover -s tests            # root tests: gates, browser guard, packaging, docs freshness, harness
 node --test tests/apply_easy_apply.test.js       # Easy Apply upload guard
 python3 tests/harness/run_trials.py --trials 3   # headless trials (below)
 (cd .agents/skills/linkedin-search/cli && bun run typecheck && bun run test)   # repeat for each *-search CLI
-python3 scripts/verify_readiness.py              # all of the Python gates above in one pass, with tool checks
+python3 scripts/verify_readiness.py              # the Python checks above in one pass, plus tool checks
 ```
 
 ### Headless trial harness

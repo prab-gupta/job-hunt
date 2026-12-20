@@ -6,7 +6,7 @@ You are operating an autonomous AI job search and application system. This docum
 
 `applications.csv` is the only application tracker. `data/csvs/applications.csv` and `loop/applications.csv` are byte copies of that file, not separate lists. Do not start another tracker, CSV, or spreadsheet. `docs/needs-you.md` is a view of `status=needs_you`, regenerated from the CSV.
 
-When the `tracker` MCP server in `mcp/tracker-server` is connected, agents use its tools (`stats`, `search_rows`, `next_needs_you`, `add_row`, `update_row`, `release_claim`, `regenerate_needs_you`, `sync_paths`) and do not edit the CSV themselves. If that server is not connected, fall back to reading `applications.csv` directly. Tool args (required in bold): `stats` (none), `search_rows` (filters: status, blocker, company, text, limit), `next_needs_you` (**agent**), `release_claim` (**agent**), `add_row` (**status**), `update_row` (match_url or match_company + match_role, plus fields), `regenerate_needs_you` (none), `sync_paths` (none); full schemas in `mcp/tracker-server/README.md`. Only `tracker-keeper` writes the three CSV paths, regenerates `docs/needs-you.md`, and commits. The server does not commit. Passwords are never a tool argument.
+When the `tracker` MCP server in `mcp/tracker-server` is connected, agents use its tools (`stats`, `search_rows`, `next_needs_you`, `add_row`, `update_row`, `release_claim`, `regenerate_needs_you`, `sync_paths`) and do not edit the CSV themselves. If that server is not connected, read `applications.csv` directly but write only through the same tools from a shell: `python3 mcp/tracker-server/server.py call <tool> '<json>'`. Tool args (required in bold): `stats` (none), `search_rows` (filters: status, blocker, company, text, limit), `next_needs_you` (**agent**), `release_claim` (**agent**), `add_row` (**status**), `update_row` (match_url or match_company + match_role, plus fields), `regenerate_needs_you` (none), `sync_paths` (none); full schemas in `mcp/tracker-server/README.md`. Only `tracker-keeper` writes the three CSV paths, regenerates `docs/needs-you.md`, and commits. The server does not commit. Passwords are never a tool argument.
 
 | Skill | Use when |
 | --- | --- |
@@ -54,8 +54,8 @@ Never fabricate personal biographical details, credentials, or past employers.
 - Edit ONLY the dynamic blocks: HEADLINE, SUMMARY, and matching TECHNICAL SKILLS. All underlying historical facts remain frozen.
 - Check forbidden patterns declared in the profile (`forbidden_claims`).
 - Never leave a cover-letter field blank, even when optional.
-- Compilers: CV templates compile with `tectonic`. Cover letter templates compile with XeLaTeX (using `cover_letters/cover.cls`).
-- Strict verification before uploading: CV exactly 2 pages (`pdfinfo`), cover letter exactly 1 page (`pdfinfo`).
+- Compilers: CV templates compile with `tectonic --untrusted`, cover letters with locked-down `xelatex` (using `cover_letters/cover.cls`), both inside `python3 tools/doc_gate.py cv|cover <tex> --url <posting url> --company <co> --role <role>` (`scripts/generate_canonical_cv.py` runs the CV gate for you).
+- Verification before uploading is `doc_gate`'s job: the CV page count must be listed in `cv_expected_pages` (default `[1, 2]`), a cover letter is exactly 1 page and must name the row's company and role. Upload only the copy staged by `python3 tools/browser_guard.py stage`.
 
 ### Forms and applications
 - Experience fields: populate based on verified candidate history in `profile.json`.
@@ -70,7 +70,7 @@ Never fabricate personal biographical details, credentials, or past employers.
 - Browser work is strictly sequential: one browser agent at a time, reusing one existing tab.
 - Attach only to the Chrome already running at `127.0.0.1:9222` (Chrome DevTools MCP). Never launch a new Chrome process, window, or headless session.
 - Parallel work is allowed only for research and drafting (JD reading, LaTeX drafts), never for browser steps.
-- If the port is not reachable, stop and park the row (`needs_you`, blocker `other`, exact condition in notes).
+- Take the CDP lease first: `python3 tools/browser_guard.py acquire --holder <agent>`. `cdp_unreachable` (Chrome not reachable) => stop and park the row (`needs_you`, blocker `other`, exact condition in notes). `cdp_lease_held` => another session is driving Chrome; wait or move on.
 
 ### Status contract (single source)
 - Allowed statuses: `needs_you`, `submitted`, `skipped`, `failed`. There is no `confirmed` status.
@@ -125,4 +125,4 @@ All of these come from `config/profile.json`; none are hardcoded in this file.
 Name, phone, address, personal email, referral codes, video links, and employer-specific notes belong only in gitignored files (`config/profile.json`, `.env`, `.secrets/`, `data/`). Never write them into a tracked file.
 
 ### Auto-Invoke Skills
-When the user makes a request, ALWAYS evaluate if it matches one of the workflows in `.claude/skills/` (including `tracker-keeper`, `sweeper`, `needs-you-drainer`, `apply-auditor`, `coordinator`, `apply`, `cover-letter`, `job-search`, `network-scan`, `setup`, `tailor-resume`, and `job-application-assistant`). If relevant, silently use your file reading tool to read the corresponding `SKILL.md` and follow its instructions immediately. Do not ask for permission to use the skill. The application list those skills share is `applications.csv` only.
+When the user makes a request, ALWAYS evaluate if it matches one of the workflows in `.agents/skills/` (the canonical skill root; including `tracker-keeper`, `sweeper`, `needs-you-drainer`, `apply-auditor`, `coordinator`, `apply`, `cover-letter`, `job-search`, `network-scan`, `setup`, `tailor-resume`, and `job-application-assistant`). If relevant, silently use your file reading tool to read the corresponding `SKILL.md` and follow its instructions immediately. Do not ask for permission to use the skill. The application list those skills share is `applications.csv` only.

@@ -29,7 +29,7 @@ import browser_guard as bg  # noqa: E402
 import doc_gate  # noqa: E402
 import generate_canonical_cv as gen  # noqa: E402
 import verify_pdf  # noqa: E402
-from test_doc_gate import NAME, PROFILE, TAILORING, URL, fake_poppler  # noqa: E402
+from test_doc_gate import COVER_TEXT, NAME, PROFILE, TAILORING, URL, fake_poppler, write_cover_tex  # noqa: E402
 
 COMPANY, ROLE = "Target Co", "AI Engineer"
 
@@ -54,6 +54,16 @@ def gate_cv(root: Path, stem: str = "main_TargetCo_AIEngineer") -> tuple[Path, d
     tex.write_text(gen.render_cv(PROFILE, TAILORING), encoding="utf-8")
     with mock.patch.object(verify_pdf, "run_tool", fake_poppler(2, f"{NAME} Acme & Sons Startup Inc")):
         result = doc_gate.run_gate(tex, "cv", PROFILE, url=URL, company=COMPANY, role=ROLE,
+                                   root=root, compiler=fake_compile)
+    assert result["ok"], result["violations"]
+    return tex.with_suffix(".pdf"), result
+
+
+def gate_cover(root: Path) -> tuple[Path, dict]:
+    (root / "cover_letters").mkdir(exist_ok=True)
+    tex = write_cover_tex(root / "cover_letters")
+    with mock.patch.object(verify_pdf, "run_tool", fake_poppler(1, COVER_TEXT)):
+        result = doc_gate.run_gate(tex, "cover", PROFILE, url=URL, company=COMPANY, role=ROLE,
                                    root=root, compiler=fake_compile)
     assert result["ok"], result["violations"]
     return tex.with_suffix(".pdf"), result
@@ -291,6 +301,23 @@ class Stage(TmpRoot):
         self.assertEqual(body["artifact_sha256"], sha)
         self.assertEqual(body["artifact_path"], f"browser_sandbox/uploads/{dest.name}")
         self.assertEqual(self.stage()["path"], str(dest))  # idempotent re-stage
+        self.assertEqual(body["kind"], "cv")
+
+    def test_kind_comes_from_the_doc_gate_receipt(self):
+        cover, _ = gate_cover(self.root)
+        result = self.stage(cover)  # no kind given: the doc_gate receipt decides
+        self.assertTrue(result["ok"], result["violations"])
+        self.assertTrue(result["filename"].startswith("cover_"), result["filename"])
+        self.assertEqual(receipt(self.root, result["receipt_id"])["kind"], "cover")
+        self.assertTrue(self.stage(cover, kind="cover")["ok"])
+
+    def test_kind_mismatch_with_receipt_refused(self):
+        cover, _ = gate_cover(self.root)
+        for pdf, wrong in ((cover, "cv"), (self.pdf, "cover")):
+            result = self.stage(pdf, kind=wrong)
+            self.assertFalse(result["ok"])
+            self.assertIn("kind", " ".join(result["violations"]))
+            self.assertIsNone(result["receipt_id"])
 
     def test_env_upload_dir(self):
         target = self.root / "staging"
@@ -441,6 +468,26 @@ class FullChain(TmpRoot):
         with self.assertRaises(self.server.TrackerError):
             self.server.update_row(match_url=URL, patch={"blocker": "no_confirm"}, actor="needs-you-drainer",
                                    root=self.root, gate_receipts=[ids[0], ids[2]])
+
+    def cover_chain(self):
+        ids, _ = self.chain()
+        cover, doc = gate_cover(self.root)
+        staged = bg.stage_verified_upload(cover, url=URL, company=COMPANY, role=ROLE, root=self.root, kind="cover")
+        self.assertTrue(staged["ok"], staged["violations"])
+        return ids, doc["receipt_id"], staged["receipt_id"]
+
+    def test_server_accepts_required_cover_letter(self):
+        ids, cover_gate, cover_stage = self.cover_chain()
+        out = self.server.update_row(match_url=URL, patch={"blocker": "no_confirm"}, actor="needs-you-drainer",
+                                     root=self.root, gate_receipts=ids + [cover_gate, cover_stage],
+                                     cover_letter_required=True)
+        self.assertTrue(out["updated"])
+
+    def test_server_refuses_required_cover_without_its_stage_receipt(self):
+        ids, cover_gate, _ = self.cover_chain()
+        with self.assertRaisesRegex(self.server.TrackerError, "stage_verified_upload of the gated cover"):
+            self.server.update_row(match_url=URL, patch={"blocker": "no_confirm"}, actor="needs-you-drainer",
+                                   root=self.root, gate_receipts=ids + [cover_gate], cover_letter_required=True)
 
 
 class CliStage(TmpRoot):
