@@ -1,10 +1,10 @@
-% ATS-Clean 2-Page CV Template
-% Compiles cleanly with tectonic to strictly 2 pages
+% ATS-Clean CV Template. Do not fill by hand: scripts/generate_canonical_cv.py
+% hydrates every bracketed placeholder from config/profile.json plus AI tailoring JSON,
+% then tools/doc_gate.py compiles it with tectonic and checks it.
+% fontspec (not T1/lmodern) so the euro sign and non-ASCII names survive XeTeX.
 \documentclass[a4paper,10pt]{article}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
+\usepackage{fontspec}
 \usepackage[english]{babel}
-\usepackage{lmodern}
 \usepackage[top=1.6cm,bottom=1.8cm,left=1.9cm,right=1.9cm]{geometry}
 \usepackage{titlesec,enumitem,xcolor,graphicx,lastpage,fancyhdr}
 \usepackage{fontawesome5}
@@ -16,14 +16,15 @@
 \titleformat{\section}{\large\bfseries}{}{0em}{}[\vspace{-0.7em}\rule{\textwidth}{0.5pt}]
 \titlespacing{\section}{0pt}{9pt}{5pt}
 \setlist[itemize]{leftmargin=1.1em,itemsep=2pt,topsep=2pt,parsep=0pt}
+% \role{title}{company}{dates}{location}: doc_gate checks every \role against config/profile.json experience.
 \newcommand{\role}[4]{\vspace{3pt}\noindent\hspace{0.6em}\parbox[t]{0.38\textwidth}{\raggedright\textbf{#1}}\hfill\parbox[t]{0.58\textwidth}{\raggedleft\textit{#2}}\\{\textit{#3}\hfill\textit{#4}}\vspace{1pt}}
 \begin{document}
 \noindent
-\begin{minipage}[t]{0.98\textwidth}
+\begin{minipage}[t]{[HEADER_WIDTH]\textwidth}
 \vspace{0pt}
 {\huge\bfseries [CANDIDATE_NAME]}\\[8pt]
-{\small \faPhone\ [PHONE] \quad \faEnvelope\ \href{mailto:[EMAIL]}{[EMAIL]} \quad \faLinkedin\ \href{[LINKEDIN_URL]}{LinkedIn} \quad \faGithub\ \href{[GITHUB_URL]}{GitHub} \quad \faMapMarker*\ [LOCATION]}
-\end{minipage}
+{\small [CONTACT_LINE]}
+\end{minipage}[PHOTO_BLOCK]
 
 \section{Career Summary}
 \begin{itemize}

@@ -148,12 +148,14 @@ The server exposes tools for agents (`stats`, `search_rows`, `next_needs_you`, `
 │   └── tracker-server/      # FastMCP stdlib Python application tracker server
 ├── scripts/
 │   ├── apply_easy_apply.js  # LinkedIn EasyApply automation via CDP
-│   ├── generate_canonical_cv.py # Tectonic CV compiler with 2-page enforcement
+│   ├── generate_canonical_cv.py # Renders an AI-tailored CV from config/profile.json, then runs doc_gate
 │   └── verify_readiness.py  # Health check & test runner
 ├── templates/
 │   ├── applications_template.csv # Empty tracker schema
-│   └── cv/ats_clean/        # Clean 2-page ATS Tectonic skeleton
+│   └── cv/ats_clean/        # ATS CV skeleton (tectonic, optional photo)
 ├── tools/
+│   ├── doc_gate.py          # CV/cover-letter fact, LaTeX, font and page gate; mints gate receipts
+│   ├── verify_pdf.py        # Page count + UTF-8 text-layer check
 │   └── security_guards.py   # Supply-chain and personal data leak guards
 ├── AGENTS.md                # Multi-agent operating guidelines
 ├── AGENT-INSTRUCTIONS.md    # Agent instruction contract & status specifications

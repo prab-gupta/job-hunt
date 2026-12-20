@@ -1,88 +1,64 @@
 ---
-framework_version: 1.6.0
+framework_version: 2.0.0
 ---
 
 # CV Templates and Tailoring Guide
 
-**CRITICAL DIRECTIVE**: You are generating a highly tailored 2-page CV for a specific job application. You MUST strictly adhere to the `templates/cv/ats_clean/template.tex` layout (1:1 formatting). DO NOT use `moderncv` or any other template. 
+**CRITICAL DIRECTIVE**: You tailor the CV for one specific posting; a script renders it and a deterministic gate checks it. You never write the LaTeX preamble or header by hand, and you never use `moderncv` or any other template. The only layout is `templates/cv/ats_clean/template.tex`.
 
-## 1. Output Files & Compilation
-- **Output file:** `cv/main_<company>_<role>.tex`
-- **Compile command:** `tectonic cv/main_<company>_<role>.tex`
+## 1. What you write: the tailoring JSON
 
-## 2. Master Reference Data
-- **CRITICAL:** You MUST read `config/profile.json` (`experience`, `education`, `technical_skills_groups`, `canonical_employers`) to source the user's raw experience, projects, education, and technical skills. 
-- Do not make up experience. Do not pull from hallucinated memories. Only pull from that profile file.
+Read the job description, then write `cv/tailoring_<company>_<role>.json`:
 
-## 3. The Strict Preamble & Header Boilerplate
-You MUST start every generated CV with EXACTLY this code. Do not change margins, fonts, spacing, or colors.
-
-```latex
-\documentclass[a4paper,10pt]{article}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
-\usepackage[english]{babel}
-\usepackage{lmodern}
-\usepackage[top=1.6cm,bottom=1.8cm,left=1.9cm,right=1.9cm]{geometry}
-\usepackage{titlesec,enumitem,xcolor,graphicx,lastpage,fancyhdr}
-\usepackage{fontawesome5}
-\usepackage[hidelinks]{hyperref}
-
-\hypersetup{colorlinks=true,urlcolor=blue!70!black,linkcolor=blue!70!black}
-\pagestyle{fancy}\fancyhf{}\renewcommand{\headrulewidth}{0pt}
-\fancyfoot[C]{\small\color{gray}Page \thepage\ of \pageref{LastPage}}
-\setlength{\parindent}{0pt}
-
-\titleformat{\section}{\large\bfseries\color{blue!70!black}}{}{0em}{}[\vspace{-0.7em}\rule{\textwidth}{0.5pt}]
-\titlespacing{\section}{0pt}{9pt}{5pt}
-\setlist[itemize]{leftmargin=1.1em,itemsep=2pt,topsep=2pt,parsep=0pt}
-\newcommand{\role}[4]{\vspace{3pt}\noindent\hspace{0.6em}\parbox[t]{0.38\textwidth}{\raggedright\textbf{#1}}\hfill\parbox[t]{0.58\textwidth}{\raggedleft\textit{#2}}\\{\textit{#3}\hfill\textit{#4}}\vspace{1pt}}
-
-\begin{document}
-\noindent
-\begin{minipage}[t]{0.78\textwidth}
-\vspace{0pt}
-{\huge\bfseries <CANDIDATE_NAME>}\\[8pt]
-{\small \faPhone\ <PHONE> \quad \faEnvelope\ \href{mailto:<EMAIL>}{<EMAIL>} \quad \faLinkedin\ \href{<LINKEDIN_URL>}{Linkedin} \quad \faMapMarker*\ <LOCATION>}
-\end{minipage}\hfill
-\begin{minipage}[t]{0.18\textwidth}
-\vspace{0pt}\raggedleft\includegraphics[width=2.3cm,height=2.3cm,keepaspectratio]{photo.jpg}
-\end{minipage}
+```json
+{
+  "company": "Acme",
+  "role": "AI Engineer",
+  "url": "https://jobs.example.com/123",
+  "summary": [
+    "Bullet 1, 1-2 lines, written for THIS posting",
+    "Bullet 2",
+    "Bullet 3"
+  ],
+  "skills": {
+    "AI & Automation": "skills from technical_skills_groups, reordered toward the posting",
+    "Software Development": "..."
+  }
+}
 ```
 
-## 4. Content & Tailoring Rules
+- `summary`: exactly 3 bullets, tailored to the job description. No stock text: the script has no default content and fails without this file.
+- `skills`: only skills present in `config/profile.json` (`technical_skills_groups`). Never add a skill, tool or language level the profile does not list.
+- Write plain text. Do not escape LaTeX yourself; the script escapes `\ { } ~ ^ % & $ # _` everywhere (so `cut latency by 40% & saved €2M` renders intact).
+- `url` is the tracker row's URL; the gate receipt is bound to it.
 
-### Career Summary
-```latex
-\section{Career Summary}
-\begin{itemize}
-\item [Bullet 1: 1-2 lines]
-\item [Bullet 2: 1-2 lines]
-\item [Bullet 3: 1-2 lines]
-\end{itemize}
-```
-- Must be exactly 3 bullet points, highly tailored to the job description.
+## 2. Render, compile and gate
 
-### Technical Skills & Visa
-Include these exact sections, tailoring the `AI/ML` and `Development` bullets slightly if necessary to emphasize keywords from the job description:
-```latex
-\section{Technical Skills}
-\begin{itemize}
-\item \textbf{<GROUP_NAME>} -- <skills from technical_skills_groups in config/profile.json>
-\end{itemize}
-
-\section{Visa \& Language}
-\begin{itemize}
-\item \textbf{Language} -- <languages from config/profile.json>
-\item \textbf{Work Authorization} -- <candidate.work_authorization from config/profile.json>
-\end{itemize}
+```bash
+python3 scripts/generate_canonical_cv.py --tailoring cv/tailoring_<company>_<role>.json
 ```
 
-### Primary Employer Experience (CRITICAL)
-- Preserve the exact structure of the most recent role from `experience` in `config/profile.json`, including any split between product and technical responsibilities.
-- Do not cut sub-bullets to save space. Do not aggressively prune this section.
+This writes `cv/main_<Company>_<Role>.tex`, compiles it with `tectonic --untrusted`, and runs `tools/doc_gate.py cv`. Exit 0 means it passed and a `gate-receipt/v1` file was written to `loop/.gate-receipts/` (pass its id to the tracker, see `mcp/tracker-server/README.md`). Exit 1 prints the exact violations; fix the tailoring JSON (or the profile, with the user) and run it again. Never edit the PDF or upload a CV that did not pass.
 
-### Other Experience & Education
-- The CV is permitted to be up to 2 pages long. Do not aggressively prune experience to force a 1-page fit.
-- Include ALL roles listed under `experience` in `config/profile.json`.
-- Always conclude with the `Education` and `Certifications` sections as found in `config/profile.json`.
+Everything except `summary` and `skills` comes from `config/profile.json`: name, contact links, `work_authorization`, `languages`, every `experience` entry (title, company, dates, location, bullets) and `education`. Experience is frozen: `doc_gate` rejects any employer, job title or date that differs from the profile, a missing role, or roles out of order.
+
+## 3. What the gate rejects
+
+- Any `forbidden_claims` entry from the profile, in the source or the PDF text.
+- A modified, added or missing employer / title / date.
+- An unreplaced `[PLACEHOLDER]`.
+- An unescaped `%` (it silently truncates the rest of the line in LaTeX).
+- TeX file-I/O and definition primitives anywhere in the file: `\input`, `\include`, `\openin`, `\openout`, `\read`, `\write`, `\immediate`, `\catcode`, `\def`, `\let` (plus `\csname`, `\edef`/`\gdef`/`\xdef`, `\makeatletter`, `^^` escapes).
+- Missing-font or missing-character warnings in the TeX log.
+- A page count not listed in `cv_expected_pages` (profile setting, default `[1, 2]`; set `[2]` to require exactly two). A CV is never padded with invented history to reach a page count.
+- A text layer that lost the candidate name or an employer (UTF-8 extraction, so non-ASCII names are checked as written).
+
+## 4. Photo
+
+If `photo_path` in `config/profile.json` points at an existing image, the header becomes two `minipage`s: `0.78\textwidth` (name + contacts) and `0.18\textwidth` (photo), with no blank line between them (a blank line drops the photo under the name). No `photo_path`, no photo, full-width header. The gate fails a CV that drops a configured photo.
+
+## 5. Content rules
+
+- Include ALL roles listed under `experience`; do not prune roles to save space.
+- Preserve the most recent role's bullets as written in the profile. To change a bullet, change it in `config/profile.json` with the user, not in the CV.
+- Education comes from `education` in the profile.

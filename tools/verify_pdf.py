@@ -18,7 +18,8 @@ def run_tool(command):
             command,
             check=True,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         ).stdout
     except FileNotFoundError as exc:
         raise VerificationError(
@@ -44,19 +45,20 @@ def normalize_text(text):
 
 
 def verify_pdf(pdf_path, expected_pages=None, min_chars=1, required_text=()):
+    """expected_pages: an int, or a collection of allowed counts (e.g. [1, 2])."""
     pdf_path = Path(pdf_path)
     if not pdf_path.is_file():
         raise VerificationError(f"PDF does not exist: {pdf_path}")
 
     if expected_pages is not None:
         actual_pages = parse_page_count(run_tool(["pdfinfo", str(pdf_path)]))
-        if actual_pages != expected_pages:
-            raise VerificationError(
-                f"expected {expected_pages} page(s), found {actual_pages}"
-            )
+        allowed = {expected_pages} if isinstance(expected_pages, int) else set(expected_pages)
+        if actual_pages not in allowed:
+            want = " or ".join(str(n) for n in sorted(allowed))
+            raise VerificationError(f"expected {want} page(s), found {actual_pages}")
 
     extracted_text = normalize_text(
-        run_tool(["pdftotext", "-layout", str(pdf_path), "-"])
+        run_tool(["pdftotext", "-enc", "UTF-8", "-layout", str(pdf_path), "-"])
     )
     if len(extracted_text) < min_chars:
         raise VerificationError(
@@ -67,13 +69,20 @@ def verify_pdf(pdf_path, expected_pages=None, min_chars=1, required_text=()):
         if normalize_text(required) not in extracted_text:
             raise VerificationError(f"text layer is missing required text: {required!r}")
 
+    return extracted_text
+
 
 def build_parser():
     parser = argparse.ArgumentParser(
         description="Verify a PDF's page count and ATS-readable text layer."
     )
     parser.add_argument("pdf", type=Path, help="PDF file to verify")
-    parser.add_argument("--pages", type=int, help="required exact page count")
+    parser.add_argument(
+        "--pages",
+        type=int,
+        action="append",
+        help="allowed exact page count; repeat to allow several (e.g. --pages 1 --pages 2)",
+    )
     parser.add_argument(
         "--min-chars",
         type=int,

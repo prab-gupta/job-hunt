@@ -1,5 +1,5 @@
 ---
-framework_version: 1.0.1
+framework_version: 1.1.0
 name: tailored-resume-generator
 description: Analyzes job descriptions and generates tailored resumes that highlight relevant experience, skills, and achievements to maximize interview chances
 ---
@@ -244,7 +244,7 @@ For each job requirement:
 - **Tips for Word/PDF**: Provide formatting guidance
 
 **Resume Structure Guidelines**:
-- Keep to 1 page for <10 years experience, 2 pages for 10+ years
+- Page count must be one of `cv_expected_pages` in `config/profile.json` (default 1 or 2). Never pad with invented history to fill a page; `tools/doc_gate.py` rejects any other count and any employer, title or date that differs from the profile
 - Use consistent formatting and spacing
 - Ensure contact information is prominent
 - Use reverse chronological order (most recent first)
@@ -296,7 +296,7 @@ Ask if user wants to:
 - Include references ("available upon request" is outdated)
 - List every job if career is 20+ years (focus on relevant, recent experience)
 - Use generic templates without customization
-- Exceed 2 pages unless very senior role
+- Exceed the page counts in `cv_expected_pages`
 
 ### 10. Special Considerations
 

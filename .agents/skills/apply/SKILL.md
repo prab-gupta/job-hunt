@@ -147,10 +147,11 @@ The goal is to have everything ready before filling, so the user does minimal wo
 - If YES: the resume is already tailored for this role. Skip.
 - If NO: Run the tailor-resume skill inline. Follow the workflow in `skills/tailor-resume/SKILL.md` — use the job posting (already loaded), the original resume, and the work history profile to generate a tailored resume. Save to the job folder. Present it to the user for quick review before continuing.
 
-**Generate a cover letter only if the form requires one.** If the scout in Step 3 found a cover letter field:
+**Generate a cover letter whenever the form has a cover letter field, required or optional.** An empty optional cover-letter field is a lost signal. If the scout in Step 3 found a cover letter field:
 - Check if `DATA_DIR/jobs/[job-folder]/cover-letter.md` exists
 - If YES: already done. Skip.
 - If NO: Run the cover-letter skill inline. Follow the workflow in `skills/cover-letter/SKILL.md` — use the posting, tailored resume, and profile. Save to the job folder. Present it for quick review.
+- Upload only a PDF that passed `python3 tools/doc_gate.py cover ...` (1 page). Attach that PDF when the field takes a file; paste the letter text when it takes text.
 
 **If the form doesn't have a cover letter field**, skip cover letter generation entirely.
 

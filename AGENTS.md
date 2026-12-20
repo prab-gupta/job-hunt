@@ -1,5 +1,5 @@
 ---
-framework_version: 1.2.0
+framework_version: 1.3.0
 ---
 
 # Agent Guidelines: AI Job Search
@@ -36,13 +36,13 @@ When using browser subagents via `mcp_chrome_devtools` to automate application p
 When generating multiple CVs/Cover Letters for a batch of jobs:
 1. **Parallel Drafting:** Spawn `research` subagents in parallel to fetch job requirements, apply templates, and generate raw LaTeX code.
 2. **Robust Extraction:** Do not use fragile `bash` or `awk` scripts to pull LaTeX from the `transcript_full.jsonl` logs. Since JSON encodes newlines as `\n`, use a robust `python` or Node script to `json.loads()` the transcript, locate the `PLANNER_RESPONSE` steps containing `send_message`, and extract the `Message` string using `re.findall()`.
-3. **Mandatory PDF Compilation:** Always compile generated LaTeX CVs and Cover Letters to PDF immediately upon extraction: CVs with `tectonic`, cover letters with XeLaTeX (the `cover.cls` class needs fontspec). Do not use a blanket `pdflatex`. Verify compiled PDF page counts (strictly 2 pages for CVs, 1 page for Cover Letters).
+3. **Mandatory PDF Compilation:** Always compile generated LaTeX CVs and Cover Letters to PDF immediately upon extraction: through `tools/doc_gate.py` (CVs: `tectonic --untrusted`; cover letters: `xelatex -no-shell-escape` with `openin_any=p` from `cover_letters/`, because `cover.cls` needs fontspec and its Raleway fonts). Do not use a blanket `pdflatex`. The gate enforces page counts: a CV must have a page count listed in `cv_expected_pages` in `config/profile.json` (default `[1, 2]`; never pad a CV with invented history to reach 2 pages), a cover letter exactly 1 page.
 
 ## Non-Negotiable AI-in-the-Loop Application Rule
 Every single job application MUST follow this strict 4-step sequence:
 1. **Read the JD**: Read and evaluate the target job description for its specific technical requirements, architecture, and responsibilities.
-2. **AI Makes a Curated CV**: Curate a bespoke LaTeX CV using candidate instructions (tailoring 3 Career Summary bullets and emphasizing matching technical skills in `cv/main_<Company>_<Role>.tex`), compile with `tectonic`, and enforce strictly 2 pages via `pdfinfo`.
-3. **Uploads a New PDF**: Stage the freshly compiled bespoke PDF and upload it into the application form (never fall back to a generic default or uncurated CV).
+2. **AI Makes a Curated CV**: Curate a bespoke LaTeX CV using candidate instructions (tailoring 3 Career Summary bullets and emphasizing matching technical skills in `cv/main_<Company>_<Role>.tex`), by writing a tailoring JSON for this posting and running `python3 scripts/generate_canonical_cv.py --tailoring <file>.json`. It hydrates `templates/cv/ats_clean/template.tex` from `config/profile.json` (employers, titles and dates frozen), compiles with `tectonic`, and runs `tools/doc_gate.py`, which mints the gate receipt the tracker needs. If the form exposes a cover-letter field (required or optional), also write a 1-page cover letter and pass it through `python3 tools/doc_gate.py cover ...`.
+3. **Uploads a New PDF**: Stage the freshly compiled bespoke PDF that passed `doc_gate` and upload it into the application form (never fall back to a generic default or uncurated CV).
 4. **Applies & Audits**: Complete screening fields with domain understanding, submit the application, verify confirmation via Gmail MCP, and record into `loop/applications.csv` and `data/csvs/applications.csv`.
 
 

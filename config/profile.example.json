@@ -118,7 +118,7 @@
     "Startup Inc"
   ],
   "_docs": {
-    "cv_expected_pages": "Allowed CV page counts. Default [1,2] means a CV of 1 or 2 pages passes; use [2] for exactly two. Enforced by the CV gate (U4).",
+    "cv_expected_pages": "Allowed CV page counts. Default [1,2] means a CV of 1 or 2 pages passes; use [2] for exactly two. Enforced by tools/doc_gate.py. A CV is never padded with invented history to reach a page count.",
     "photo_path": "Optional local path to a headshot for the CV header. Leave empty for no photo.",
     "hard_gates": "max_years = reject postings demanding more years of experience; excluded_terms = skip postings mentioning these."
   }

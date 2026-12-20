@@ -77,6 +77,8 @@ The cover letter must:
 
 ### Step 4: Present and Save
 
+**PDF for an application form (this repo):** whenever the form has a cover-letter field, required or optional, also render the letter with `cover_letters/cover.cls` as `cover_letters/cover_<company>_<role>.tex` (structure: `cover_letters/cover_example.tex`, guide: `job-application-assistant/06-cover-letter-templates.md`) and run `python3 tools/doc_gate.py cover cover_letters/cover_<company>_<role>.tex --url <posting url>`. It compiles with `xelatex -no-shell-escape` and passes only an exactly 1-page letter with no missing fonts, placeholders, unescaped `%`, forbidden claims or TeX file-I/O primitives. Upload only a PDF that passed.
+
 Save to `DATA_DIR/jobs/[company-slug]-[date]/cover-letter.md`
 
 Present the cover letter to the user with:

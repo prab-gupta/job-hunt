@@ -124,10 +124,12 @@ Create the tailored resume following these principles:
 **What NOT to do:**
 - Don't fabricate experience or skills the candidate doesn't have
 - Don't use generic buzzwords that aren't backed by specific experience
-- Don't make the resume longer than 2 pages
+- Don't make the resume longer than the page counts in `cv_expected_pages` (`config/profile.json`, default 1 or 2), and never pad it with invented history
 - Don't change job titles or dates
 - Don't remove roles (gaps look suspicious)
 - Don't assume anything about the candidate's business, scope, or responsibilities that isn't explicitly documented
+
+**PDF for an application (this repo):** the uploaded CV is never hand-written LaTeX. Put the tailored summary (3 bullets) and skills into a tailoring JSON and run `python3 scripts/generate_canonical_cv.py --tailoring <file>.json`. It hydrates `templates/cv/ats_clean/template.tex` from `config/profile.json` and runs `tools/doc_gate.py`, which rejects forbidden claims, changed employers/titles/dates, placeholders, unescaped `%`, banned TeX primitives, missing fonts and wrong page counts, and mints the gate receipt. Upload only a PDF that passed. Format: `job-application-assistant/05-cv-templates.md`.
 
 ### Step 3b: Critique and Rewrite (MANDATORY — do this before presenting)
 
