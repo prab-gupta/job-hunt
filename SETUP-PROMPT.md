@@ -5,7 +5,7 @@ from the root of a **fresh clone**. It walks the agent through onboarding end to
 stops before anything is sent to an employer. It is not for a checkout that already holds
 your profile, `.env` or tracker: Step 0 stops if it finds them.
 
-**What it does:** checks prerequisites, runs `setup.sh`, builds your gitignored
+**What it does:** checks prerequisites, runs `setup.sh` (or `./bootstrap.sh` for cross-harness MCP doctor + optional `runner/` setup), builds your gitignored
 `config/profile.json` and `.env` through an interview, checks Chrome and the optional Gmail
 MCP, runs the readiness check and the offline harness, then dry-runs one real posting
 through `posting_guard` -> `hard_gates` -> `doc_gate`. Nothing is submitted, staged or

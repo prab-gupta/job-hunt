@@ -115,6 +115,16 @@ def test_profile_completeness(path=ROOT / "config/profile.json"):
     return True, "no example placeholders, required sections filled (facts not verified)"
 
 
+def test_runner_optional_status(root: Path = ROOT):
+    uv_bin = shutil.which("uv")
+    venv_py = root / ".venv/bin/python"
+    if uv_bin and venv_py.is_file():
+        return True, f"optional runner env ready ({uv_bin})"
+    if uv_bin:
+        return True, f"optional: uv installed ({uv_bin}); run ./bootstrap.sh to sync runner/.venv"
+    return True, "optional: uv not installed (stdlib skill mode ready)"
+
+
 def test_git_hygiene():
     res = run("git", "ls-files")
     if res.returncode != 0:
@@ -142,6 +152,7 @@ def main():
         ("MCP Server Configuration", test_mcp_config),
         ("Git Index Hygiene", test_git_hygiene),
         ("Profile completeness", test_profile_completeness),
+        ("Optional LangGraph Runner", test_runner_optional_status),
     ]
     passed = sum(check(name, fn) for name, fn in checks)
     print("Info: a Gmail MCP (list_messages/get_message or search_threads/get_thread) is optional, "

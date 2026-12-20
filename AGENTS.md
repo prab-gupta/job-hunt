@@ -1,5 +1,5 @@
 ---
-framework_version: 1.6.2
+framework_version: 1.6.3
 ---
 
 # Agent Guidelines: AI Job Search
@@ -21,8 +21,10 @@ To prevent duplication and configuration drift across different AI agent framewo
    - `.claude-plugin/plugin.json` (Claude Code plugin), `.mcp.json` (project MCP), `.cursor/mcp.json` and `.cursor/rules/skill-routing.mdc` (Cursor). MCP servers and hooks are pinned by `tools/security_guards.py`: add a server or command there in the same PR, and keep all three MCP manifests in sync.
 4. **Portal Search Skills:**
    - Job-portal search CLIs live under `.agents/skills/*-search/` in the portable Agent Skills format (with a `SKILL.md` per portal). The `/scrape` workflow in [.agents/skills/job-scraper/](.agents/skills/job-scraper/) orchestrates them.
-5. **Readiness:**
+5. **Readiness and One-Shot Bootstrap:**
+   - `./bootstrap.sh` runs deterministic cross-harness setup (`uv` sync for `runner/`, `.env` `0600` permissions, consent-gated MCP registration via `runner/bootstrap.py`, and readiness checks).
    - `python3 scripts/verify_readiness.py` runs the security guards, skill lint, framework-version check, tests and the offline harness in one pass.
+   - `runner/` provides an optional LangGraph second runner (`python -m runner.cli run`) alongside the markdown skills (do not run a live IDE session and `runner/` on the same `TRACKER_ROOT` concurrently).
 6. **Architecture and onboarding:**
    - `ARCHITECTURE.md` is the end-to-end flow (actors, gates, tracker state machine, receipts, trust boundaries). `SETUP-PROMPT.md` is the paste-in prompt that onboards a fresh clone.
 

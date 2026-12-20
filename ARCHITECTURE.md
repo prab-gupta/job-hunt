@@ -241,8 +241,10 @@ Gmail is not bundled. Install a Gmail MCP yourself; skills accept either tool na
 
 | Layer | Command | Covers |
 | --- | --- | --- |
-| Root unit tests | `python3 -m unittest discover -s tests` | gates, browser guard, CV generator, lint, guards, packaging, docs freshness |
+| Root unit tests | `python3 -m unittest discover -s tests` | gates, browser guard, CV generator, lint, guards, packaging, docs freshness (skips `tests/runner/` and `tests/evals/`) |
 | Tracker tests | `python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'` | transitions, claims, receipts, email rules, stdio robustness |
+| Runner pytest suite | `uv run --group dev --group runner pytest` | migrated unittest suites + offline runner, MCP, and `interrupt()` HITL tests |
+| Opt-in local evals | `uv run --group evals --group runner pytest -m eval` | local Ollama DeepEval grounding/injection/audit checks (never in CI) |
 | Headless harness | `python3 tests/harness/run_trials.py --trials 3` | scenarios `hygiene`, `documents`, `happy_path`, `form_errors`, `captcha`, `rejection`, `injection`, `lease` against a mock ATS, mock inbox and a real tracker stdio process; `--inject <name>` must make it fail |
 | Easy Apply guard | `node --test tests/apply_easy_apply.test.js` | upload guard in `scripts/apply_easy_apply.js` |
 | Readiness | `python3 scripts/verify_readiness.py` | the Python checks above, tool presence, and `Profile completeness` (no example placeholders, required sections filled; a missing profile only warns; it cannot prove facts are true) |
@@ -268,8 +270,9 @@ says so.
 | `scripts/generate_canonical_cv.py`, `templates/cv/ats_clean/template.tex` | CV hydration |
 | `cover_letters/cover.cls`, `cover_letters/cover_example.tex` | cover letter class and example |
 | `mcp/tracker-server/server.py`, `.agents/skills/tracker-keeper/sync_tracker.py` | tracker server and its CSV library |
+| `runner/`, `bootstrap.sh`, `pyproject.toml` | optional LangGraph second runner, cross-harness bootstrap, and `uv` dependency groups |
 | `config/profile.example.json`, `config/.env.example` | templates for the gitignored `config/profile.json` and `.env` |
-| `tests/`, `tests/harness/` | unit tests, offline harness |
+| `tests/`, `tests/harness/`, `tests/runner/`, `tests/evals/` | stdlib unit tests, offline harness, pytest runner tests, opt-in DeepEval evals |
 | `loop/` (gitignored) | tracker copy, lock, claims, receipts, ledger, CDP lease |
 | `browser_sandbox/uploads/` (gitignored) | staged upload copies |
 

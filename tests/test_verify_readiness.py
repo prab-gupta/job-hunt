@@ -77,6 +77,16 @@ class ProfileCompleteness(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertNotIn("WARNING", msg)
 
+    def test_optional_runner_status_never_blocks_fresh_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, msg = vr.test_runner_optional_status(Path(tmp))
+            self.assertTrue(ok)
+            self.assertIn("optional", msg)
+
+    def test_no_hardcoded_test_counts_in_readiness_script(self):
+        src = (ROOT / "scripts/verify_readiness.py").read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"\b\d+/\d+\s+tests?\b")
+
 
 if __name__ == "__main__":
     unittest.main()
