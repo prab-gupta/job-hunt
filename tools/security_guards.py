@@ -24,15 +24,26 @@ Checks:
    install, postinstall, prepare, prepack) and no trustedDependencies.
    Catches code execution smuggled into `bun install`.
 
+4. Cross-IDE manifests (.mcp.json, .cursor/mcp.json, .claude-plugin/plugin.json)
+   — every MCP server must match the pinned ALLOWED_MCP_SERVERS command/args
+   and the server sets must agree across the three files. Hooks are rejected
+   in .claude-plugin/plugin.json and .cursor/hooks.json too (ALLOWED_HOOKS).
+5. Every tracked or new non-ignored text file is scanned for personal emails,
+   phone numbers, private local paths, hardcoded candidate identifiers and
+   credential shapes.
+
 Stdlib only. Exit 0 on success, 1 with a failure list otherwise.
 """
 
+import hashlib
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-errors: list[str] = []
 
 # The exact permission entries the template ships. A PR that adds or changes
 # an entry must add it here too - that is the point: the diff shows both.
@@ -86,7 +97,14 @@ REQUIRED_IGNORE_RULES = [
     ".env",
     ".env.*",
     "config/profile.json",
+    "config/.env",
     ".secrets/",
+    "applications.csv",
+    "data/csvs/applications.csv",
+    "loop/",
+    "docs/needs-you.md",
+    ".cursor/*",
+    ".cursor/rules/*",
     # Company research cache (/apply Step 3, /interview Step 2). Referenced
     # from commands, not a skill, so a plain rooted rule is correct here -
     # unlike the **/-prefixed job_scraper/upskill rules above.
@@ -106,7 +124,45 @@ ALLOWED_IGNORE_NEGATIONS = {
     "!cover_letters/cover_example.tex",
     "!documents/**/.gitkeep",
     "!config/.env.example",
+    "!tests/**",
+    "!.cursor/mcp.json",
+    "!.cursor/rules/",
+    "!.cursor/rules/skill-routing.mdc",
 }
+
+# The only MCP servers the template ships, pinned by exact command + args per
+# manifest. The plugin manifest may use ${CLAUDE_PLUGIN_ROOT} so the path works
+# from a plugin install dir. Adding a server or changing a command means editing
+# this table in the same PR.
+ALLOWED_MCP_SERVERS = {
+    "tracker": [
+        {"command": "python3", "args": ["mcp/tracker-server/server.py"]},
+        {"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/tracker-server/server.py"]},
+    ],
+}
+MCP_MANIFESTS = (".mcp.json", ".cursor/mcp.json", ".claude-plugin/plugin.json")
+HOOK_MANIFESTS = (".claude/settings.json", ".claude-plugin/plugin.json", ".cursor/hooks.json")
+
+# sha256(token.lower())[:16] of candidate names/employers/handles scrubbed in U1
+# (real values are never written here).
+DENY_HASHES = {
+    "83637d3c882d93a8", "ebe475f8e6050882", "56946270e8a5407a", "885a8ac9a0324012",
+    "62a0fc3ae94d3390", "9e10cd90500e2a6a", "6f5e7529d6aa7a2d", "24de1565e6e96283",
+    "6811aa7b8be7cba6", "2bfcf760e32e5c9e", "b24cb9d2679dc1b9", "8f01f824dd7aa2d2",
+    "c2a92bfac322224a", "504b0b1d55f64865",
+}
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
+SAFE_EMAIL_DOMAIN = re.compile(r"(^|\.)example\.(com|org|net)$|(^|\.)noreply\.github\.com$")
+PHONE = re.compile(r"(?<![\w.])\+\d{1,3}[ -]?\(?\d{2,4}\)?(?:[ -]?\d{2,4}){2,4}(?!\d)")
+FAKE_PHONE = re.compile(r"555|1234|0000|XX|xx")
+PRIVATE_PATH = re.compile(r"/Users/[A-Za-z_]|/home/[a-z_][a-z0-9_-]*/|~/\.proficiently|C:\\Users\\")
+SECRET = re.compile(
+    r"AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|"
+    r"\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{30,}|\bxox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}"
+)
+TOKEN = re.compile(r"[A-Za-z0-9]+")
+SKIP_DIRS = {".git", "node_modules", "__pycache__", "venv", ".venv"}
+MAX_SCAN_BYTES = 2_000_000
 
 # Hook commands the template legitimately ships, as "<Event>:<command>" strings.
 # Empty by design - the template ships no hooks at all.
@@ -128,7 +184,8 @@ def _hook_commands(event: str, entries: object):
 
     Fails closed: any shape this does not recognise yields a marker that cannot
     be in the allowlist, so an unfamiliar hook layout is rejected rather than
-    silently skipped.
+    silently skipped. Handles Claude's nested `{"hooks": [{"command": ...}]}`
+    and Cursor's flat `{"command": ...}` entries.
     """
     unrecognised = f"{event}:<unrecognised hook shape>"
     if not isinstance(entries, list):
@@ -137,6 +194,9 @@ def _hook_commands(event: str, entries: object):
     for entry in entries:
         if not isinstance(entry, dict):
             yield unrecognised
+            continue
+        if isinstance(entry.get("command"), str):
+            yield f"{event}:{entry['command']}"
             continue
         inner = entry.get("hooks")
         if not isinstance(inner, list):
@@ -147,65 +207,77 @@ def _hook_commands(event: str, entries: object):
             yield f"{event}:{command}" if isinstance(command, str) else unrecognised
 
 
-def check_permissions() -> None:
-    path = ROOT / ".claude" / "settings.json"
+def _load_json(root: Path, rel: str, errors: list[str]):
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads((root / rel).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        errors.append(f".claude/settings.json: unreadable or invalid JSON: {exc}")
-        return
-    if not isinstance(data, dict):
-        errors.append(".claude/settings.json: top-level JSON value must be an object")
-        return
+        errors.append(f"{rel}: unreadable or invalid JSON: {exc}")
+        return None
 
-    # Checked before the permissions shape guards below, so a file that pairs a
-    # malformed permissions block with a hook cannot return early and skip this.
-    hooks = data.get("hooks", {})
-    if hooks:
+
+def check_hooks(root: Path) -> list[str]:
+    """ALLOWED_HOOKS is enforced on every manifest an IDE could auto-run hooks from."""
+    errors: list[str] = []
+    for rel in HOOK_MANIFESTS:
+        if not (root / rel).exists():
+            continue
+        data = _load_json(root, rel, errors)
+        if data is None:
+            continue
+        if not isinstance(data, dict):
+            errors.append(f"{rel}: top-level JSON value must be an object")
+            continue
+        hooks = data.get("hooks", {})
+        if not hooks:
+            continue
         if not isinstance(hooks, dict):
-            errors.append(".claude/settings.json: hooks must be an object")
-        else:
-            for event, entries in hooks.items():
-                for command in _hook_commands(str(event), entries):
-                    if command not in ALLOWED_HOOKS:
-                        errors.append(
-                            f".claude/settings.json: hook not in the reviewed allowlist: "
-                            f"{command!r}. A hook runs automatically when its event fires - it "
-                            "is never gated by the permissions prompt, so it executes on every "
-                            "fork without the user agreeing to anything. If this hook is "
-                            "intentional, add it to ALLOWED_HOOKS in tools/security_guards.py "
-                            "in the same PR so the addition is explicit and reviewable."
-                        )
+            errors.append(f"{rel}: hooks must be an object")
+            continue
+        for event, entries in hooks.items():
+            for command in _hook_commands(str(event), entries):
+                if command not in ALLOWED_HOOKS:
+                    errors.append(
+                        f"{rel}: hook not in the reviewed allowlist: {command!r}. A hook runs "
+                        "automatically when its event fires - it is never gated by the "
+                        "permissions prompt, so it executes on every fork without the user "
+                        "agreeing to anything. If this hook is intentional, add it to "
+                        "ALLOWED_HOOKS in tools/security_guards.py in the same PR so the "
+                        "addition is explicit and reviewable."
+                    )
+    return errors
 
+
+def check_permissions(root: Path) -> list[str]:
+    errors: list[str] = []
+    rel = ".claude/settings.json"
+    data = _load_json(root, rel, errors)
+    if data is None:
+        return errors
+    if not isinstance(data, dict):
+        return [f"{rel}: top-level JSON value must be an object"]
     permissions = data.get("permissions", {})
     if not isinstance(permissions, dict):
-        errors.append(".claude/settings.json: permissions must be an object")
-        return
+        return errors + [f"{rel}: permissions must be an object"]
     allow = permissions.get("allow", [])
     if not isinstance(allow, list) or not all(isinstance(entry, str) for entry in allow):
-        errors.append(".claude/settings.json: permissions.allow must be a list of strings")
-        return
+        return errors + [f"{rel}: permissions.allow must be a list of strings"]
     for entry in allow:
         if entry not in ALLOWED_PERMISSIONS:
             errors.append(
-                f".claude/settings.json: permission not in the reviewed allowlist: {entry!r}. "
+                f"{rel}: permission not in the reviewed allowlist: {entry!r}. "
                 "Pre-approved permissions run without prompting on every fork. If this entry is "
                 "intentional, add it to ALLOWED_PERMISSIONS in tools/security_guards.py in the "
                 "same PR so the widening is explicit and reviewable."
             )
-    for entry in ALLOWED_PERMISSIONS - set(allow):
-        # Not an error: settings may legitimately drop an entry. But an
-        # allowlist entry that no longer exists should be pruned.
-        print(f"note: allowlisted permission not present in settings.json: {entry!r}")
+    return errors
 
 
-def check_gitignore() -> None:
-    path = ROOT / ".gitignore"
+def check_gitignore(root: Path) -> list[str]:
+    errors: list[str] = []
     try:
-        lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+        lines = [line.strip() for line in (root / ".gitignore").read_text(encoding="utf-8").splitlines()]
     except OSError as exc:
-        errors.append(f".gitignore: unreadable: {exc}")
-        return
+        return [f".gitignore: unreadable: {exc}"]
     rules = set(lines)
     for rule in REQUIRED_IGNORE_RULES:
         if rule not in rules:
@@ -224,16 +296,21 @@ def check_gitignore() -> None:
                 "taking effect). If this negation is intentional, add it to "
                 "ALLOWED_IGNORE_NEGATIONS in tools/security_guards.py in the same PR."
             )
+    return errors
 
 
-def check_package_manifests() -> None:
+def check_package_manifests(root: Path) -> list[str]:
+    errors: list[str] = []
     manifests = [
-        p for p in ROOT.glob(".agents/skills/**/package.json") if "node_modules" not in p.parts
+        p
+        for tree in (".agents/skills", ".claude/skills")
+        for p in (root / tree).glob("**/package.json")
+        if "node_modules" not in p.parts
     ]
     if not manifests:
-        errors.append(".agents: no package.json files found - glob roots are wrong or the tree moved")
+        errors.append(".agents/skills: no package.json files found - glob roots are wrong or the tree moved")
     for manifest in manifests:
-        relpath = manifest.relative_to(ROOT)
+        relpath = manifest.relative_to(root)
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -257,12 +334,105 @@ def check_package_manifests() -> None:
                 f"{relpath}: trustedDependencies is forbidden - it re-enables dependency "
                 "lifecycle scripts that bun blocks by default."
             )
+    return errors
+
+
+def check_mcp_manifests(root: Path) -> list[str]:
+    errors: list[str] = []
+    name_sets: dict[str, set[str]] = {}
+    for rel in MCP_MANIFESTS:
+        if not (root / rel).exists():
+            errors.append(f"{rel}: missing cross-IDE MCP manifest")
+            continue
+        data = _load_json(root, rel, errors)
+        if data is None:
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if not isinstance(servers, dict):
+            errors.append(f"{rel}: mcpServers must be an object")
+            continue
+        name_sets[rel] = set(servers)
+        for name, spec in servers.items():
+            if name not in ALLOWED_MCP_SERVERS:
+                errors.append(
+                    f"{rel}: MCP server not in the reviewed allowlist: {name!r}. Add it to "
+                    "ALLOWED_MCP_SERVERS in tools/security_guards.py in the same PR."
+                )
+                continue
+            got = {"command": spec.get("command"), "args": spec.get("args")} if isinstance(spec, dict) else None
+            extra = set(spec) - {"command", "args"} if isinstance(spec, dict) else set()
+            if got not in ALLOWED_MCP_SERVERS[name] or extra:
+                errors.append(
+                    f"{rel}: MCP server {name!r} command/args not in the reviewed allowlist: {spec!r}"
+                )
+    if len({frozenset(v) for v in name_sets.values()}) > 1:
+        detail = ", ".join(f"{k}={sorted(v)}" for k, v in name_sets.items())
+        errors.append(f"MCP server set differs across manifests: {detail}")
+    return errors
+
+
+def iter_scan_files(root: Path):
+    """Tracked + new non-ignored files in a git checkout, else a plain walk (fresh-clone copies)."""
+    if (root / ".git").exists():
+        out = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=root, capture_output=True,
+        )
+        if out.returncode == 0:
+            for rel in filter(None, out.stdout.decode().split("\0")):
+                yield rel
+            return
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            yield str((Path(dirpath) / name).relative_to(root))
+
+
+def scan_text(rel: str, text: str) -> list[str]:
+    problems: list[str] = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for m in EMAIL.finditer(line):
+            if not SAFE_EMAIL_DOMAIN.search(m.group(0).split("@", 1)[1]):
+                problems.append(f"{rel}:{n}: personal email")
+        for m in PHONE.finditer(line):
+            if not FAKE_PHONE.search(m.group(0)):
+                problems.append(f"{rel}:{n}: phone number")
+        if PRIVATE_PATH.search(line):
+            problems.append(f"{rel}:{n}: private local path")
+        if SECRET.search(line):
+            problems.append(f"{rel}:{n}: secret or credential")
+        for tok in {t.lower() for t in TOKEN.findall(line)}:
+            if hashlib.sha256(tok.encode()).hexdigest()[:16] in DENY_HASHES:
+                problems.append(f"{rel}:{n}: hardcoded candidate identifier")
+    return problems
+
+
+def check_leaks(root: Path) -> list[str]:
+    errors: list[str] = []
+    for rel in iter_scan_files(root):
+        p = root / rel
+        if p.is_symlink() or not p.is_file() or p.stat().st_size > MAX_SCAN_BYTES:
+            continue
+        data = p.read_bytes()
+        if b"\0" in data:
+            continue
+        errors.extend(scan_text(rel, data.decode("utf-8", "replace")))
+    return errors
+
+
+def run_all(root: Path = ROOT) -> list[str]:
+    return (
+        check_permissions(root)
+        + check_hooks(root)
+        + check_gitignore(root)
+        + check_package_manifests(root)
+        + check_mcp_manifests(root)
+        + check_leaks(root)
+    )
 
 
 def main() -> int:
-    check_permissions()
-    check_gitignore()
-    check_package_manifests()
+    errors = run_all(ROOT)
     if errors:
         print(f"security_guards: {len(errors)} failure(s)")
         for err in errors:
@@ -270,7 +440,7 @@ def main() -> int:
         return 1
     print(
         "security_guards: OK (permissions allowlist, hooks allowlist, gitignore rules, "
-        "package manifests)"
+        "package manifests, MCP allowlist, PII/secret scan)"
     )
     return 0
 

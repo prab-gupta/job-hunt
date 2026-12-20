@@ -1,5 +1,5 @@
 ---
-framework_version: 1.1.0
+framework_version: 1.2.0
 ---
 
 # Agent Guidelines: AI Job Search
@@ -11,12 +11,17 @@ This workspace is structured to manage job search activities, scraper tools, CVs
 To prevent duplication and configuration drift across different AI agent frameworks (Claude Code, Google Antigravity, Codex, Cursor, Gemini CLI, etc.), this workspace uses a unified thin-pointer design. All agent runtimes should load the canonical specifications and candidate profiles from the files and directories below:
 
 1. **Personal Candidate Profile:**
-   - The candidate profile, contact details, education, and target preferences are defined in [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md) (the authority for facts, salary, availability and policy; `CLAUDE.md` does not exist in this repo) and the individual profile methodology files under [.claude/skills/job-application-assistant/](.claude/skills/job-application-assistant/) (specifically `01-*.md` etc.).
-2. **Canonical Workflow Specifications:**
-   - The step-by-step instructions and triggers for tasks (setup, scrape, rank, apply, upskill, interview) are defined in the [.claude/](.claude/) directory (specifically under `.claude/skills/` and `.claude/commands/`).
-   - Do not duplicate these rules or specifications. Treat `.claude/` files as the single source of truth.
-3. **Portal Search Skills:**
-   - Job-portal search CLIs live under [.agents/skills/](.agents/skills/) in the portable Agent Skills format (with a `SKILL.md` per portal). Codex and Antigravity discover these automatically; the `/scrape` workflow in [.claude/skills/job-scraper/](.claude/skills/job-scraper/) orchestrates them.
+   - Candidate facts live in the gitignored `config/profile.json` (written by `/setup` or `setup.sh`); policy, salary and availability rules are in [AGENT-INSTRUCTIONS.md](AGENT-INSTRUCTIONS.md). The methodology files `01-*.md` to `10-*.md` live under [.agents/skills/job-application-assistant/](.agents/skills/job-application-assistant/).
+2. **Canonical Skill Root (`.agents/skills/`):**
+   - [.agents/skills/](.agents/skills/) is the canonical, cross-IDE skill root (Claude Code, Antigravity, Cursor, Codex). Every skill and the six portal search CLIs are edited there and only there.
+   - [.claude/skills/](.claude/skills/) holds parity-checked real copies (never symlinks, which break on Windows and zip downloads). After editing, run `python3 tools/sync_skills.py`; `python3 tools/lint_skills.py` fails on any drift.
+   - Slash-command workflows live in [.claude/commands/](.claude/commands/). Do not duplicate these rules elsewhere.
+3. **IDE Manifests:**
+   - `.claude-plugin/plugin.json` (Claude Code plugin), `.mcp.json` (project MCP), `.cursor/mcp.json` and `.cursor/rules/skill-routing.mdc` (Cursor). MCP servers and hooks are pinned by `tools/security_guards.py`: add a server or command there in the same PR, and keep all three MCP manifests in sync.
+4. **Portal Search Skills:**
+   - Job-portal search CLIs live under `.agents/skills/*-search/` in the portable Agent Skills format (with a `SKILL.md` per portal). The `/scrape` workflow in [.agents/skills/job-scraper/](.agents/skills/job-scraper/) orchestrates them.
+5. **Readiness:**
+   - `python3 scripts/verify_readiness.py` runs the security guards, skill lint, framework-version check and tests in one pass.
 
 ## Browser Agent Execution Rules
 When using browser subagents via `mcp_chrome_devtools` to automate application portals:

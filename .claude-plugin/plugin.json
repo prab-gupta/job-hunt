@@ -1,0 +1,14 @@
+{
+  "name": "job-hunt",
+  "version": "0.1.0",
+  "description": "AI job-search framework: portal search CLIs, tailored CV and cover-letter workflow, and a tracker MCP server. Skills are canonical under .agents/skills.",
+  "license": "MIT",
+  "skills": "./.agents/skills",
+  "commands": "./.claude/commands",
+  "mcpServers": {
+    "tracker": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/tracker-server/server.py"]
+    }
+  }
+}

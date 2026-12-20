@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """CI check: ensure that modified framework files have updated version markers.
 
-Fails if any markdown file under .claude/skills/job-application-assistant/ is
+Fails if any markdown file under .agents/skills/job-application-assistant/ is
 modified in git without a change/bump to its 'framework_version' frontmatter key.
+(Canonical path is now .agents/skills/job-application-assistant/.)
 Also ensures all framework files have a valid 'framework_version' frontmatter key.
 """
 
@@ -14,7 +15,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKILL_DIR = ROOT / ".claude/skills/job-application-assistant"
+# Canonical root (KTD3); .claude/skills holds a parity-checked copy (tools/lint_skills.py).
+SKILL_DIR = ROOT / ".agents/skills/job-application-assistant"
 FRAMEWORK_FILES = sorted(SKILL_DIR.glob("*.md"))
 
 # Add root AGENTS.md if it exists
@@ -109,7 +111,9 @@ def has_non_trivial_changes(file_path: Path, base_commit: str) -> bool:
 
 def main() -> int:
     errors = []
-    
+    if not FRAMEWORK_FILES or not SKILL_DIR.is_dir():
+        errors.append(f"{SKILL_DIR.relative_to(ROOT)}: framework docs not found (expected 01-10 *.md)")
+
     # 1. Lint: Check that all framework files have framework_version in frontmatter
     for path in FRAMEWORK_FILES:
         rel_path = str(path.relative_to(ROOT))

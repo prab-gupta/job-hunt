@@ -1,0 +1,29 @@
+---
+description: Route this job-search repo to its in-tree skills.
+alwaysApply: true
+---
+
+# Skill routing
+
+Canonical skills live in `.agents/skills/`; `.claude/skills/` holds parity-checked copies. Edit `.agents/skills/` only, then run `python3 tools/sync_skills.py`.
+
+[AGENT-INSTRUCTIONS.md](../../AGENT-INSTRUCTIONS.md) sections 3-4 own salary, CV blocks, dedupe, and form limits. Read them before any application form.
+
+Browser agents run one at a time. LinkedIn and GitHub URLs use an `https://` prefix. Required text areas stay filled. Stop on a CAPTCHA and hand it to the candidate.
+
+## Use these
+
+- Scrape: `.agents/skills/job-scraper` and `.agents/skills/*-search`
+- Apply: `.agents/skills/apply`
+- CV: `.agents/skills/tailor-resume`
+- Cover letter: `.agents/skills/cover-letter`
+- Tracker: the `tracker` MCP server in `.cursor/mcp.json`; `.agents/skills/tracker-keeper` is the only writer that commits
+- Tracker views: `.claude/commands/gmail-sync.md` and `notion-sync.md`. Stop at their preflight when Gmail or Notion MCP is absent.
+- Employer research: `.agents/skills/network-scan` and `.agents/skills/job-application-assistant/09-web-research.md`
+- Interview prep: `.agents/skills/job-application-assistant/07-interview-prep.md`
+
+## Pull only when the task needs them
+
+- `xlsx` and `pdf` from `anthropics/skills`, for lead workbooks and compiled CV checks.
+- `article-extractor`, when a posting page returns a shell.
+- Chrome Relay, when the form needs the signed-in Chrome session (join.com, Ashby). Install only after the candidate asks.

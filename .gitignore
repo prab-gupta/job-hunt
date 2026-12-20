@@ -93,7 +93,11 @@ update_*.*
 fix_*.*
 extract*.*
 scripts/utils/
-.cursor/
+.cursor/*
+!.cursor/mcp.json
+!.cursor/rules/
+.cursor/rules/*
+!.cursor/rules/skill-routing.mdc
 scrape_*.*
 get_*.*
 indeed_*.*
@@ -117,6 +121,7 @@ skill/
 drafts/
 docs/
 data/
+docs/needs-you.md
 
 # Transient harvested scripts and state
 scripts/*.json
