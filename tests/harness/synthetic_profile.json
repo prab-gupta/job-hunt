@@ -11,20 +11,35 @@
     "years_experience": 4,
     "notice_period": "1 month",
     "languages": [
-      {"language": "English", "level": "C2"},
-      {"language": "Italian", "level": "B2"}
+      {
+        "language": "English",
+        "level": "C2"
+      },
+      {
+        "language": "Italian",
+        "level": "B2"
+      }
     ]
   },
   "candidate_email": "avery.synthwell@example.com",
   "photo_path": "",
-  "cv_expected_pages": [2],
+  "cv_expected_pages": [
+    2
+  ],
   "hard_gates": {
     "max_years": 5,
-    "excluded_terms": ["ML research"]
+    "excluded_terms": [
+      "ML research"
+    ]
   },
   "geo_preferences": {
-    "tier1": ["Remote (EU)", "Turin, Italy"],
-    "tier2": ["Milan, Italy"],
+    "tier1": [
+      "Remote (EU)",
+      "Turin, Italy"
+    ],
+    "tier2": [
+      "Milan, Italy"
+    ],
     "tier3": [],
     "open_to_relocation": false
   },
@@ -40,7 +55,9 @@
         "Designed Playwright regression suites for partner portals, running nightly in CI with flaky-test quarantine and HTML reports.",
         "Shipped a Python ingestion service that normalizes vendor CSV and JSON feeds into a Postgres warehouse with idempotent upserts.",
         "Wrote internal MCP servers exposing ticket, CRM and billing lookups to agents with schema-validated inputs and audit logs.",
-        "Mentored two junior engineers through code review, pairing sessions and a written onboarding guide for the automation stack."
+        "Mentored two junior engineers through code review, pairing sessions and a written onboarding guide for the automation stack.",
+        "Added cost and latency dashboards for every agent workflow, with alerts when a prompt change pushed spend over budget.",
+        "Ran fortnightly prompt and tool-schema reviews with support leads, turning misrouted tickets into new evaluation cases for the agents."
       ]
     },
     {
@@ -54,7 +71,9 @@
         "Built n8n and TypeScript workflows for lead routing, invoice reconciliation and contract reminders used by 60 staff daily.",
         "Added contract tests and retry queues that took integration incident volume from weekly to roughly once per quarter.",
         "Documented every integration with runbooks, sequence diagrams and on-call notes so support could resolve issues alone.",
-        "Ran a migration of 80,000 customer records between CRMs with dry runs, reconciliation reports and a rollback plan."
+        "Ran a migration of 80,000 customer records between CRMs with dry runs, reconciliation reports and a rollback plan.",
+        "Introduced structured logging and request tracing across the integration layer, halving the time to find a failed sync.",
+        "Built a self-serve integration status page so operations staff could see sync health and retry failed jobs without filing tickets."
       ]
     },
     {
@@ -68,7 +87,36 @@
         "Built a small headless CMS integration that let editors publish landing pages without developer help.",
         "Maintained PHP and Laravel admin panels, fixing performance issues in slow reporting queries.",
         "Set up GitHub Actions pipelines for linting, unit tests and preview deployments on every pull request.",
-        "Supported customer demos and wrote technical answers for sales questionnaires and security reviews."
+        "Supported customer demos and wrote technical answers for sales questionnaires and security reviews.",
+        "Migrated legacy jQuery widgets to typed React components with unit tests and a shared design-token library.",
+        "Cut average page weight by a third through image pipelines, font subsetting and route-level code splitting on client sites."
+      ]
+    },
+    {
+      "title": "Support Engineering Intern",
+      "company": "Quillmark Demo Works",
+      "location": "Turin, Italy",
+      "start": "2018-06",
+      "end": "2019-05",
+      "bullets": [
+        "Answered tier-two technical tickets for a B2B scheduling product and wrote reproducible bug reports for engineering.",
+        "Automated weekly support metrics with Python scripts and spreadsheets, replacing a half-day manual export.",
+        "Wrote and maintained knowledge-base articles that deflected recurring questions about integrations and billing.",
+        "Tested release candidates against a written checklist and logged regressions before each fortnightly deploy.",
+        "Shadowed on-call engineers during incidents and drafted the customer-facing status updates and post-incident summaries."
+      ]
+    },
+    {
+      "title": "Freelance Web Developer",
+      "company": "Self-employed",
+      "location": "Turin, Italy",
+      "start": "2017-09",
+      "end": "2018-05",
+      "bullets": [
+        "Built WordPress and static sites for local shops and associations, including booking forms and simple product catalogues.",
+        "Set up hosting, backups, analytics and contact-form spam filtering for each client, with a short handover guide.",
+        "Wrote small JavaScript widgets for opening hours, event calendars and image galleries that editors could update themselves.",
+        "Handled quotes, timelines and change requests directly with non-technical owners, delivering every project on the agreed date."
       ]
     }
   ],
@@ -81,6 +129,15 @@
       "topics": "Algorithms, Databases, Distributed Systems"
     }
   ],
-  "forbidden_claims": ["Kubernetes in production", "FastAPI"],
-  "canonical_employers": ["Lumen Fixture Labs", "Harbor Mock Systems", "Copperleaf Sample Studio"]
+  "forbidden_claims": [
+    "Kubernetes in production",
+    "FastAPI"
+  ],
+  "canonical_employers": [
+    "Lumen Fixture Labs",
+    "Harbor Mock Systems",
+    "Copperleaf Sample Studio",
+    "Quillmark Demo Works",
+    "Self-employed"
+  ]
 }

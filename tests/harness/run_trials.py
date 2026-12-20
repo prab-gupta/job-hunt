@@ -88,7 +88,9 @@ REGRESSIONS = {
 
 FAKE_MAGIC = b"%PDF-1.7\n%harness-injected-compile"
 # ponytail: injected mode estimates pages from text length; calibrated on the synthetic
-# profile (full CV = 2, bullet-less CV = 1, cover = 1, 8x cover = 2). Real TeX is the truth.
+# profile (full CV ~6650 chars = 2, bullet-less CV ~2800 = 1, cover ~900 = 1, 8x cover ~5500 = 2).
+# The profile itself is sized so real tectonic fills ~1.5 pages on macOS (Linux CI renders
+# ~15% tighter), keeping the 2-page expectation off the page boundary. Real TeX is the truth.
 FAKE_CHARS_PER_PAGE = 4000
 
 

@@ -101,6 +101,15 @@ class Regressions(unittest.TestCase):
                 if scenario == "happy_path":
                     self.assertNotEqual(trial["scenarios"]["happy_path"].get("final_status"), "submitted")
 
+    def test_injected_page_estimate_still_catches_page_regressions(self):
+        """FAKE_CHARS_PER_PAGE stays calibrated to the synthetic profile: page regressions fail with no TeX."""
+        for name in ("one_page_cv", "two_page_cover"):
+            with self.subTest(regression=name):
+                scenario, needle, _why = run_trials.REGRESSIONS[name]
+                trial = run_trials.run(trials=1, inject=name, compile_mode="injected")["trials"][0]
+                self.assertFalse(trial["scenarios"][scenario]["ok"], f"{name} passed under injected compile")
+                self.assertIn(needle, json.dumps(trial["failures"]))
+
     def test_broken_gate_code_fails_the_default_run(self):
         """A regressed gate (not just a bad input) is caught by the default, uninjected scenarios."""
         from unittest import mock
