@@ -1,6 +1,6 @@
-# Job History Entry Template
+# Job Result Entry Template
 
-Use this format when appending jobs to `job-history.md`:
+Use this format when presenting job results:
 
 ```markdown
 ## [YYYY-MM-DD] - Search: "[search terms]"
@@ -10,16 +10,16 @@ Use this format when appending jobs to `job-history.md`:
 | [title] | [company] | [location] | [salary or N/A] | [url] | [High/Medium/Low/Skip] | [brief note] |
 ```
 
+Persistent history is the tracker (`search_rows` / `add_row`), not a file.
+
 ## Fit Score Criteria
 
-See `shared/references/fit-scoring.md` for canonical definitions.
+See `.agents/skills/job-application-assistant/04-job-evaluation.md` for canonical definitions.
 
 ## Notes Format
 
 Keep notes brief and actionable:
 - "Strong match - [key reasons]"
-- "Comp below target"
-- "Agency - dealbreaker"
-- "Crypto - dealbreaker"
+- "not_a_fit: 5+ years"
+- "not_a_fit: excluded term [X]"
 - "Onsite only"
-- "Requires [X] - dealbreaker"

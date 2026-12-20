@@ -11,13 +11,112 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import os
 import re
+import secrets
+import socket
 import sys
-from datetime import date
+import time
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(os.environ.get("TRACKER_ROOT") or Path(__file__).resolve().parents[3]).resolve()
+LOCK_REL = Path("loop/.applications.lock")
+# A per-operation lock is held for milliseconds. One older than this is a crashed holder.
+LOCK_STALE_SECONDS = 300
+
+
+class TrackerError(Exception):
+    pass
+
+
+def _lock_is_stale(text: str, mtime: float) -> bool:
+    fields = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+    try:
+        created = datetime.fromisoformat(fields["created"]).timestamp()
+    except (KeyError, ValueError):
+        created = mtime
+    if time.time() - created > LOCK_STALE_SECONDS:
+        return True
+    pid = fields.get("pid", "")
+    if pid.isdigit() and fields.get("host", socket.gethostname()) == socket.gethostname():
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+    return False
+
+
+def _clear_stale_lock(path: Path) -> None:
+    try:
+        text, mtime = path.read_text(encoding="utf-8"), path.stat().st_mtime
+    except FileNotFoundError:
+        return
+    if not _lock_is_stale(text, mtime):
+        return
+    # Rename is atomic: only one contender moves the stale file. If what we moved is not
+    # the file we judged (another process re-locked in between), put it back.
+    aside = path.with_name(f"{path.name}.stale.{os.getpid()}")
+    try:
+        os.rename(path, aside)
+    except FileNotFoundError:
+        return
+    if aside.read_text(encoding="utf-8") != text:
+        try:
+            os.link(aside, path)
+        except FileExistsError:
+            pass  # ponytail: a third writer won meanwhile; the restored lock is dropped, window is ms wide
+    aside.unlink(missing_ok=True)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """tmp + fsync + os.replace: a crash leaves the old file or the new one, never half of it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp{os.getpid()}")
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def tracker_lock(root: Path):
+    """Exclusive per-operation lock. Clears dead-PID / aged locks, retries briefly."""
+    path = root / LOCK_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + float(os.environ.get("TRACKER_LOCK_WAIT", "2"))
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            _clear_stale_lock(path)
+            if time.monotonic() >= deadline:
+                raise TrackerError("tracker lock held; another writer is editing the CSV") from None
+            time.sleep(0.05)
+    token = secrets.token_hex(16)
+    try:
+        stamp = datetime.now(timezone.utc).isoformat()
+        os.write(fd, f"pid={os.getpid()}\nhost={socket.gethostname()}\ncreated={stamp}\ntoken={token}\n".encode())
+        os.close(fd)
+        yield
+    finally:
+        # Release only our own lock: a peer may have judged it stale and taken its own.
+        try:
+            mine = f"token={token}" in path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            mine = False
+        if mine:
+            path.unlink(missing_ok=True)  # ponytail: read-then-unlink race is ms wide, same as stale-clear
 CSV_REL = (
     Path("applications.csv"),
     Path("data/csvs/applications.csv"),
@@ -440,12 +539,12 @@ def md_url(url: str) -> str:
 
 # Notes that record a parked human question or a missing fact. Such a row is
 # not autonomous work: the drainer cannot answer it and must not re-claim it.
+# Only a structured marker counts, at the start of the notes or of a ` | ` segment:
+# `parked YYYY-MM-DD:` (write this one), plus the legacy aliases `needs user:`,
+# `parked:` and `parked_question:` that existing tracker rows already carry.
+# Prose such as "no question about salary" never hides an autonomous row.
 PARKED_RE = re.compile(
-    r"needs? (the )?user|needs? prabhavit|question|unanswered|parked|"
-    r"missing fact|missing answer|not in (the )?(profile|facts)|"
-    r"(user|prabhavit|human) (must|to|should) (answer|decide|provide|confirm|supply)|"
-    r"awaiting (the )?(user|prabhavit|human)",
-    re.I,
+    r"(?:^|\|)\s*(?:parked \d{4}-\d{2}-\d{2}|parked|parked_question|needs user)\s*:", re.I
 )
 
 
@@ -455,7 +554,7 @@ def is_parked(row: dict) -> bool:
 
 
 def human_line(row: dict) -> str:
-    """One line for Prabhavit when a person must act. Empty when the drainer can try."""
+    """One line for the candidate when a person must act. Empty when the drainer can try."""
     kind = row.get("blocker") or ""
     blob = f"{row.get('notes') or ''} {row.get('url') or ''}"
     if kind == "login" and login_is_autonomous(row):
@@ -530,7 +629,7 @@ def render_view(rows: list[dict]) -> str:
         "View of `applications.csv` rows with `status=needs_you`. "
         "This file is not a second database. Edit the CSV, then regenerate this page. "
         "Facts in the table are the CSV `blocker` and `notes` cells. "
-        "The You column is one line for Prabhavit only where a human has to act.",
+        "The You column is one line for the candidate only where a human has to act.",
         "",
         f"**{total}** rows. Login/account rows the drainer can clear are first. Captcha rows are last.",
         "",
@@ -698,17 +797,18 @@ def regenerate_view(root: Path = ROOT) -> int:
     if current == text:
         print(f"unchanged {VIEW_REL} needs_you={sum(1 for row in rows if row.get('status') == 'needs_you')}")
         return 0
-    path.write_text(text, encoding="utf-8", newline="\n")
+    atomic_write(path, text.encode("utf-8"))
     print(f"regenerated {VIEW_REL} needs_you={sum(1 for row in rows if row.get('status') == 'needs_you')}")
     return 0
 
 
 def write_csv(path: Path, rows: list[dict]) -> None:
-    with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=HEADER, lineterminator="\n", extrasaction="ignore")
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({key: row.get(key, "") or "" for key in HEADER})
+    handle = io.StringIO(newline="")
+    writer = csv.DictWriter(handle, fieldnames=HEADER, lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key: row.get(key, "") or "" for key in HEADER})
+    atomic_write(path, handle.getvalue().encode("utf-8"))
 
 
 def streamline(root: Path = ROOT, dry: bool = False) -> int:
@@ -752,8 +852,7 @@ def copy_paths(root: Path = ROOT) -> int:
     source = root / CSV_REL[0]
     data = source.read_bytes()
     for rel in CSV_REL[1:]:
-        dest = root / rel
-        dest.write_bytes(data)
+        atomic_write(root / rel, data)
         print(f"copied {source.relative_to(root)} -> {rel}")
     return 0
 
@@ -886,14 +985,20 @@ def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else "check"
     if command == "check":
         return check()
-    if command == "regenerate-view":
-        return regenerate_view()
-    if command == "copy-paths":
-        return copy_paths()
     if command == "self-test":
         return self_test()
-    if command == "streamline":
-        return streamline(dry="--dry-run" in argv)
+    writers = {
+        "regenerate-view": regenerate_view,
+        "copy-paths": copy_paths,
+        "streamline": lambda: streamline(dry="--dry-run" in argv),
+    }
+    if command in writers:
+        try:
+            with tracker_lock(ROOT):
+                return writers[command]()
+        except TrackerError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return 1
     print(
         "usage: sync_tracker.py [check|regenerate-view|copy-paths|self-test|streamline]",
         file=sys.stderr,

@@ -16,7 +16,7 @@ Thanks for considering a contribution! This repo has a deliberate, narrow philos
 ## What gets declined
 
 - **Market- or country-specific skills and content.** One country's portal opens the door to every country's portal; there is no principled stopping point. Precedent: [#31] (India), [#39] (France, despite an honest and excellent PR), [#67] (China). The in-tree portal skills are either country-agnostic (`linkedin-search`) or the maintainer's own demonstration instance (the Danish portals).
-- **Personal profile data.** The template ships placeholders; your populated profile lives in your fork. CI enforces this (`placeholder-integrity`). Precedent: [#17], [#72].
+- **Personal profile data.** The template ships placeholders; your populated profile lives in your fork. CI enforces this (`tests/test_placeholder_integrity.py`, plus the personal-data scan in `tools/security_guards.py`). Precedent: [#17], [#72].
 - **Alternative-harness ports and duplicate workflow sources.** The markdown specs ARE the implementation; a second copy (another agent CLI, an orchestration layer, a wrapper command) drifts from the first the moment either changes. Precedent: [#44], [#49], [#66].
 - **Speculative infrastructure.** Complexity must be argued from a problem that exists, not one that might. Precedent: [#63].
 - **Kitchen-sink PRs.** One concern per PR. Bundles get asked to split ([#73]) - and splits get reviewed fast ([#75], [#76] arrived within the hour and were handled same-day).
@@ -34,7 +34,8 @@ Reviews here are empirical. Bug reports are reproduced on master before the fix 
 - State the failing case and how to reproduce it.
 - **Reproduce on the real path, not a constructed input.** A test that fails on master and passes on the fix is necessary but not sufficient: the failing input has to be one the workflow actually produces, not one the test hand-builds. Show the failure through the path the code really runs - the documented CLI invocation, real portal output, an actual data file - not a synthetic value fed straight to the function. A fix whose only demonstration is an input the real code path never receives gets declined even though its test is green.
 - Put CLI tests in `.agents/skills/<name>/cli/tests/` (bun test, network-free where possible); Python tool tests in `tests/`.
-- Run what CI runs: `python3 tools/lint_skills.py`, `python3 tools/check_framework_version.py`, `python3 tools/security_guards.py`, `python3 -m unittest discover -s tests`, and in touched CLIs `bun run typecheck` + `bun test`.
+- Run what CI runs (`.github/workflows/ci.yml`): `python3 tools/security_guards.py`, `python3 tools/lint_skills.py`, `python3 tools/check_framework_version.py` (`--base <ref>` or `CHECK_BASE_REF` to pick the diff base), `python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'`, `python3 -m unittest discover -s tests`, `node --test tests/apply_easy_apply.test.js`, `python3 tests/harness/run_trials.py --trials 3` (offline headless trials; `--inject <name>` shows a planted regression failing), `python3 scripts/verify_readiness.py`, and in touched CLIs `bun run typecheck` + `bun run test`. The `latex-smoke` job needs Docker (`.github/docker/latex-smoke.Dockerfile`).
+- Docs are tested too: `tests/test_docs_fresh.py` fails when `README.md`, `ARCHITECTURE.md`, `SETUP-PROMPT.md`, `CONTRIBUTING.md` or `AGENTS.md` names a path, command or gate flag that does not exist. Update the doc in the same PR as the code.
 
 **Credit norm:** a change that incorporates your actual code gets a `Co-authored-by` trailer; a change written independently from your observation or report gets a named mention in the commit message and PR. Both happen unprompted.
 
@@ -54,9 +55,11 @@ One practical warning: when you open a PR from a fork, GitHub targets this upstr
 
 Claude Code is the reference runtime: it is what the maintainer runs daily and what every methodology change is verified on. A parallel command tree for another runtime (Codex, Antigravity, Gemini CLI, ...) would ship untested on every change - CI cannot run those harnesses - and each accepted runtime makes the next one harder to refuse. It is the same arithmetic that keeps market-specific portals in forks.
 
+Skills are canonical under `.agents/skills/` (the cross-IDE root); `.claude/skills/` holds parity-checked real copies made by `python3 tools/sync_skills.py`, and `tools/lint_skills.py` fails on drift. Edit `.agents/skills/` only.
+
 What upstream maintains for other runtimes instead:
 
-- The portal search skills in `.agents/skills/` use the portable Agent Skills format (`SKILL.md` per portal) and are auto-discovered by Codex and Antigravity today.
+- The skills in `.agents/skills/` (canonical; `.claude/skills/` is the parity copy) use the portable Agent Skills format (`SKILL.md` per portal) and are auto-discovered by Codex and Antigravity today.
 - The root `AGENTS.md` points any agent at the canonical workflow specs and the profile entry point.
 - Framework instruction files carry `framework_version` markers, so a runtime fork can track methodology changes precisely (`python3 tools/check_upstream_updates.py`).
 
@@ -68,7 +71,7 @@ This is a decision, not a dogma: if cross-runtime standards mature to the point 
 
 - **Portal-skill contract**: `search`/`detail` commands, `--format json|table|plain`, stderr JSON errors with exit 1, backoff on 429/5xx, zero runtime dependencies by default. See `/add-portal`'s spec and `linkedin-search` as the reference implementation.
 - **Personal-use boundaries**: portal skills that touch ToS-restricted sources carry a prominent personal-use-only warning, and CI deliberately makes no live portal requests. Don't "fix" that.
-- **LaTeX changes**: both templates must compile (`lualatex` for the CV, `xelatex` for the cover letter) and hold their exact page counts. CI smoke-checks this.
+- **LaTeX changes**: both templates must compile (CV with `tectonic`, cover letter with `xelatex -no-shell-escape`, both via `tools/doc_gate.py`); the CV page count must be within `cv_expected_pages` and the cover letter exactly 1 page. CI smoke-checks this (a tectonic compile of a hydrated synthetic `templates/cv/ats_clean` CV, plus `cv/main_example.tex` and `cover_letters/cover_example.tex` in the `latex-smoke` job).
 
 Questions and proposals are welcome in [Discussions](https://github.com/MadsLorentzen/ai-job-search/discussions) - an Idea thread costs nothing and can save you building the wrong thing :-)
 

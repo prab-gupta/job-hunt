@@ -5,8 +5,7 @@ All notable changes to this project are documented here. The format is based on
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Releases are vetted checkpoints of `master`. If you maintain a personalized fork,
-prefer updating to a tagged release over pulling raw `master` (see
-[SETUP.md, section 8](SETUP.md#8-pulling-upstream-updates-into-your-fork)). The
+prefer updating to a tagged release over pulling raw `master`. The
 `framework_version` markers on methodology files tell you which of your customized
 files a release touched; `python3 tools/check_upstream_updates.py` lists them with
 per-file diff commands.
@@ -15,6 +14,36 @@ per-file diff commands.
 
 ### Added
 
+- **Untrusted-posting guard and hard gates (U6)** - `tools/posting_guard.py` ports upstream
+  #971: hidden posting text (display:none, visibility:hidden, `hidden`/`aria-hidden`,
+  font-size <= 2px (incl. 0), opacity:0, `color:transparent` / rgba alpha 0, zero width or
+  height with overflow hidden or `clip:rect(0...)`, `transform:scale(0)`, off-screen
+  positioning, inline text/background contrast below 1.25:1, HTML comments, and invisible
+  Unicode incl. tag characters) goes to `hidden_blocks`, never to the model; `sanitize` exits 3
+  with a `fail_closed` reason when almost nothing is visible but 40+ characters were hidden; the visible text is framed as untrusted data,
+  and `company_research/*.json` is sanitized the same way. The `linkedin-search` CLI strips
+  the same hidden text before `stripTags()` and reads `JobDetail.pay` only from the
+  posting's own `compensation__salary` box (#941). `tools/hard_gates.py` rejects postings
+  that require an undeclared language, more than `hard_gates.max_years`, an excluded
+  term/stack, a higher degree, or a location outside `geo_preferences`, before tailoring;
+  it fails closed (exit 1) on posting text under 40 non-space characters, reads `N+ years`
+  without the word "experience" and number words (`seven years`, `a decade`), and exits 2
+  only when the profile or posting file is unreadable.
+  `/gmail-sync` counts a `get_thread`/`get_message` result only when the sender address
+  domain matches the company or its ATS (#974). Commands and skills now describe one
+  contract (`config/profile.json`, tracker MCP over `applications.csv`, `tectonic`/`xelatex`
+  via `doc_gate`), and `tools/lint_skills.py` checks every tracked markdown link by default.
+
+- **`ARCHITECTURE.md` and `SETUP-PROMPT.md`** - the agentic flow end to end (actors,
+  per-posting pipeline, tracker state machine, receipt contracts, trust boundaries, failure
+  modes) and a paste-in onboarding prompt for Claude Code, Cursor, Codex and Antigravity.
+  `tests/test_docs_fresh.py` keeps them, `README.md`, `CONTRIBUTING.md` and `AGENTS.md`
+  honest: referenced paths and commands must exist, documented gate CLI flags must be in the
+  tools' `--help`, every tracker status/blocker/gate is named, and removed things stay removed.
+- **`doc_gate` file-I/O and row binding** - file-I/O packages (`catchfile`, `filecontents`,
+  `csvsimple`, `datatool`, `pdfpages`, `attachfile`, `embedfile`, `subfiles`) are banned and
+  `cover.cls` is scanned at compile time; a cover letter's PDF text must name the row's
+  `--company` and `--role`; receipts carry `"kind": "cv" | "cover"`.
 - **Company-research cache for `/apply` and `/interview`** - `/apply` Step 3's reviewer
   agent and `/interview` Step 2 each independently execute the Company Research
   Checklist (`04-job-evaluation.md`) for the same company, so applying and later
@@ -48,6 +77,24 @@ per-file diff commands.
   probes the `pzdr` metrics). **Note for repo admins:** the matrix renames the check from
   "Compile example CV and cover letter" to two leg-suffixed names, so a branch-protection
   rule requiring the old name needs updating once.
+
+### Changed
+
+- **Tracker MCP server 2.0.0 (breaking `no_confirm` / `submitted` contract)** - a confirmation
+  `email_receipt` must come from the company's own domain (company token equals a domain label)
+  or a listed ATS notification domain (registrable-suffix match); free-mail senders and a
+  company named only in the subject are refused. A `no_confirm` bundle must include a gated
+  and staged `cv` (receipt `kind`, missing = `cv`); `cover_letter_required: true` also requires
+  a `cover`. A bad message or unexpected tool error no longer ends the stdio server, tracker
+  files are written atomically, and the lock is released only by its own holder (token).
+- **`browser_guard.py stage` records the document `kind`** - the `stage_verified_upload`
+  receipt now carries the matched `doc_gate` receipt's `kind`, so a staged cover letter counts
+  as the `cover` upload the tracker requires with `cover_letter_required: true`. `--kind` is
+  now optional and only a cross-check: a value that disagrees with the `doc_gate` receipt is
+  refused. `acquire` returns the validated `cdp_url`.
+- **`setup.sh` exits non-zero when a portal CLI dependency install fails** (a missing
+  bun/npm is still only a warning). `tools/check_framework_version.py` takes `--base` /
+  `CHECK_BASE_REF`.
 
 ### Fixed
 

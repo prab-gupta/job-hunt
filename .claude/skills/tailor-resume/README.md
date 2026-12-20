@@ -1,70 +1,45 @@
-# Resume Tailoring Skill for Claude Code
+# Resume Tailoring Skill
 
-Create tailored resumes that make you the obvious candidate for any specific job posting. Uses your resume and work history profile to craft compelling, targeted resumes.
+Create tailored CVs that make you the obvious candidate for a specific job posting, from `config/profile.json` and `cv/main_example.tex`.
 
 ## Features
 
-- **Job posting analysis** - fetches and parses job details from any URL
-- **Intelligent tailoring** - rearranges, rewrites, and emphasizes the right experience
-- **Level-appropriate framing** - calibrates language and emphasis to match the role's seniority
-- **Assumption tracking** - flags guesses when no work history profile exists
+- Job posting analysis (sanitized with `tools/posting_guard.py`)
+- Hard gates (`tools/hard_gates.py`) before any tailoring
+- Intelligent tailoring: reorders, rewrites and emphasizes real experience
+- PDF through `scripts/generate_canonical_cv.py` and `tools/doc_gate.py`
 
 ## Prerequisites
 
-1. [Claude Code CLI](https://claude.ai/code) installed
-2. [Claude in Chrome](https://chromewebstore.google.com/detail/claude-in-chrome) extension installed
-3. Resume and profile set up via `/proficiently:setup`
+`config/profile.json` (run `/setup` if missing). Fetching a posting needs Chrome at `CDP_URL`.
 
 ## Usage
 
-### Tailor resume for a job
-
-```bash
-claude "/proficiently:tailor-resume https://example.com/jobs/vp-growth"
 ```
-
-### General flow
-
-```bash
-claude "/proficiently:tailor-resume"
+tailor-resume https://example.com/jobs/solutions-engineer
+tailor-resume
 ```
-
-This will check prerequisites, then ask for a job URL.
 
 ## File Structure
 
-**Plugin files:**
 ```
 tailor-resume/
-├── SKILL.md                          # Main skill definition
-├── README.md                         # This file
+├── SKILL.md
+├── README.md
 └── scripts/
-    └── tailor-resume.md              # Tailoring agent prompt
+    └── tailor-resume.md
 ```
 
-**User data (at `~/.proficiently/`):**
-```
-~/.proficiently/
-├── resume/                           # Your resume PDF/DOCX
-├── profile.md                        # Work history from interview
-├── preferences.md                    # Job preferences (for context)
-└── jobs/
-    └── [company-slug]/
-        ├── posting.md                # Saved job description
-        └── resume.md                 # Tailored resume
-```
+Working files (gitignored): `documents/applications/<company>_<role>/` (`<company>_<role>` lowercased, each run of non `[a-z0-9]` characters replaced by `_`, trimmed) holding `posting.md` and the tailoring JSON.
 
 ## How It Works
 
-1. **Checks prerequisites** - resume and work history profile must exist (via `/proficiently:setup`)
-2. **Fetches the job posting** via browser automation
-3. **Maps your experience** to the job's requirements
-4. **Generates a tailored resume** with reordered bullets, rewritten descriptions, and a targeted summary
-5. **Saves the output** for your review and iteration
+1. Sanitize and gate the posting
+2. Map your experience to the requirements
+3. Write a tailoring JSON (3 summary bullets, skills)
+4. `python3 scripts/generate_canonical_cv.py --tailoring <file>.json`, then `python3 tools/doc_gate.py cv <tex> --url ... --company ... --role ...`
 
 ## Tips
 
-- The work history interview is the biggest unlock. A 15-minute conversation gives dramatically better tailored resumes.
-- You can iterate on any generated resume - ask to adjust tone, emphasis, or specific bullets.
-- Tailored resumes are saved with the company name and date, so you can track what you've sent where.
-- The skill never fabricates experience - it reorganizes and reframes what's real.
+- The skill never fabricates experience: it reorders and reframes what is in `config/profile.json`.
+- A richer `experience[]` in `config/profile.json` gives better tailored CVs.

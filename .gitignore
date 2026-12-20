@@ -35,7 +35,10 @@ linkedin_Profile.pdf
 # fetching service; the .env holding it must never be committed.
 .env
 .env.*
+config/.env
+config/profile.json
 .secrets/
+!config/.env.example
 
 # Personal photos, captures, screenshots
 *.jpg
@@ -75,7 +78,7 @@ loop/
 
 # Personal root files and loose scripts
 CoverLetter_*.*
-Prabhavit_CV_*.*
+*_CV_*.*
 IdMe_*.*
 Marsh_*.*
 techtree_*.*
@@ -84,13 +87,19 @@ cl_*.*
 cv_*.*
 dummy_cover.tex
 *.txt
+# tools/upstream_triage.py reads this tracked won't-port list.
+!.github/upstream-wontport.txt
 *.html
-test_*.*
+/test_*.*
 update_*.*
 fix_*.*
 extract*.*
 scripts/utils/
-.cursor/
+.cursor/*
+!.cursor/mcp.json
+!.cursor/rules/
+.cursor/rules/*
+!.cursor/rules/skill-routing.mdc
 scrape_*.*
 get_*.*
 indeed_*.*
@@ -114,6 +123,7 @@ skill/
 drafts/
 docs/
 data/
+docs/needs-you.md
 
 # Transient harvested scripts and state
 scripts/*.json
@@ -143,7 +153,9 @@ scripts/debug_*.py
 scripts/medtronic_*.py
 scripts/apply_medtronic.py
 
-# documents/ subfolder contents are personal — only README and folder structure are tracked
+# documents/ contents are personal — only folder structure (.gitkeep) is tracked
+documents/*.csv
+documents/*.json
 documents/cv/**
 documents/linkedin/**
 documents/diplomas/**
@@ -162,6 +174,12 @@ loop/applications.csv
 # Tracker write lock and row claims. Local only. Never commit them.
 loop/.applications.lock
 loop/.needs-you-claims.json
+# Gate receipts (artifact hashes, form payload hashes) and the acceptance/confirmation ledger.
+loop/.gate-receipts/
+loop/.tracker-receipts.json
+# CDP browser lease (tools/browser_guard.py) and staged upload copies of tailored CVs.
+loop/.cdp.lock
+browser_sandbox/
 
 # Gmail sync state (message IDs, subjects - personal data)
 gmail_sync/
@@ -193,6 +211,7 @@ archive_scripts/
 .agents/**/*.log
 .agents/usage/
 .agents/plugins/
+user-data/
 .proficiently/
 
 # Brainstorm mockups

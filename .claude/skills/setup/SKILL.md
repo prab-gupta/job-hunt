@@ -1,191 +1,62 @@
 ---
 name: setup
-description: One-time onboarding - upload resume, set preferences, and do a work history interview
-argument-hint: "'interview' to skip to the interview portion"
+description: One-time onboarding. Creates the gitignored config/profile.json and .env, initializes the three applications.csv copies from the template, and checks xelatex
+argument-hint: "'--section <name>' to update one section"
 ---
 
 # Setup Skill
 
-> **Priority hierarchy**: See `shared/references/priority-hierarchy.md` for conflict resolution.
+Same workflow as `/setup` (`.claude/commands/setup.md`). Onboarding writes only gitignored files.
 
-One-time onboarding that ensures all your data is in place before using the other skills.
+You are onboarding a new candidate. **Write only gitignored files**: `config/profile.json`, root `.env`, `applications.csv` (+ its two copies), and `.secrets/`. Never write personal data into any tracked file (`AGENTS.md`, skills, `README.md`, templates, `cv/main_example.tex`). Schema reference: `config/profile.example.json`.
 
-## Quick Start
+## Step 1: Bootstrap files
 
-- `/proficiently:setup` - Full onboarding (checks what's missing, does only what's needed)
-- `/proficiently:setup interview` - Just the work history interview (if resume/prefs are already done)
+Run `./setup.sh` (idempotent). It creates, only when missing:
 
-## File Structure
+- `.env` from `config/.env.example`
+- `config/profile.json` from `config/profile.example.json`
+- `applications.csv`, `data/csvs/applications.csv`, `loop/applications.csv` from `templates/applications_template.csv` (header only)
 
-```
-scripts/
-  conduct-interview.md    # Work history interview guide
-```
+It also checks `python3`, `tectonic`, `xelatex` and `pdfinfo`, and installs the portal CLI dependencies with bun (or npm); it exits non-zero when one of those installs fails (no bun/npm at all is only a warning). If `xelatex` is missing, tell the user cover letters will not compile until TeX Live/MacTeX is installed.
 
-The profile template is at `shared/templates/profile.md`.
+`$ARGUMENTS` may contain `--section <name>` (identity, experience, education, skills, preferences, env). Then skip to that section of Step 3.
 
-## Data Directory
+## Step 2: Choose the source
 
-Resolve the data directory using `shared/references/data-directory.md`. For setup, if no directory exists this is a fresh install — create it in Step 1.
+Ask which path the user wants:
 
----
+- **A. Named documents** - read only the files the user names one by one (cv, linkedin export, diplomas, references); no folder-wide reads or globs, and ignore unrelated files. Cross-check dates, titles and employer names across them; list every mismatch and let the user resolve each before writing.
+- **B. Single CV import** - the user pastes or @-mentions one CV. Extract, then ask follow-ups for gaps.
+- **C. Interview** - ask section by section, conversationally.
 
-## Workflow
+## Step 3: Fill `config/profile.json`
 
-### Step 0: Check What's Already Done
+Edit with targeted edits (read the current file first; keep valid JSON). Collect and write:
 
-Resolve the data directory, then check which of these exist and have real content (not just templates): resume, preferences, linkedin-contacts.csv, profile.md.
+| Section | Keys |
+| --- | --- |
+| Identity | `candidate.name`, `email`, `phone`, `location`, `linkedin`, `github` (both with `https://`), `work_authorization`, `languages` (honest levels only) |
+| Compensation | `candidate.salary_expectation` |
+| Experience | `experience[]`: `title`, `company`, `location`, `start`, `end`, `bullets[]`. Mirror `canonical_employers` from it. Frozen facts: never invent employers, titles or dates |
+| Education | `education[]` |
+| Skills | `technical_skills_groups`, `career_summary_defaults` (3 bullets) |
+| Targets | `target_tracks`, `hard_gates.max_years`, `hard_gates.excluded_terms`, `geo_preferences` |
+| Limits | `forbidden_claims` - anything the candidate must never be described as having done |
+| CV | `photo_path` (optional local file), `cv_expected_pages` (default `[1, 2]`, i.e. 1 or 2 pages allowed; use `[2]` for exactly two) |
+| Mailbox | `candidate_email` (same address as `CANDIDATE_EMAIL` in `.env`) |
 
-If `$ARGUMENTS` is "interview", skip to Step 3 (but check that a resume exists first).
+Remove the placeholder example data (Jane Doe, Example Tech Co, Startup Inc) once real values are in.
 
-If everything exists, tell the user they're good to go and list the available skills. Otherwise, run only the missing phases in order.
+## Step 4: Fill `.env`
 
-### Step 1: Resume
+Set `CANDIDATE_EMAIL`, confirm `CDP_URL` (default `http://127.0.0.1:9222`), and tell the user to set `JOBS_ACCOUNT_PASSWORD` themselves (or put it in `.secrets/job-accounts.env`). Never ask for the password in chat and never echo it.
 
-Ask the user to provide their resume. Accept:
-- A file path (copy it into `DATA_DIR/resume/`)
-- Pasted text (save as `DATA_DIR/resume/resume.md`)
+## Step 5: Confirm
 
-Confirm it was saved and briefly summarize what you see (name, most recent role, number of roles).
+Report what was written (file names only, no values), then verify nothing tracked changed: run `git status --short` and confirm only gitignored files were touched. Suggest next: `python3 scripts/verify_readiness.py`, `/scrape`, `/apply <job URL>`.
 
-### Step 2: Preferences
+## Rules
 
-Ask the user in one natural question:
-
-> "What kind of jobs are you looking for? Tell me about target roles, location preferences, salary expectations, and anything you'd want to filter out."
-
-From their response, save `DATA_DIR/preferences.md`:
-
-```markdown
-# Job Preferences
-
-## Target Roles
-- [parsed from response]
-
-## Location
-[parsed from response]
-
-## Compensation
-[parsed from response]
-
-## Must-Haves
-- [parsed from response]
-
-## Dealbreakers
-- [parsed from response]
-
-## Nice-to-Haves
-- [parsed from response]
-```
-
-If they leave something out, that's fine — save what you have. They can always update later.
-
-### Step 3: LinkedIn Contacts (optional)
-
-If `DATA_DIR/linkedin-contacts.csv` doesn't exist, ask:
-
-> "Want to import your LinkedIn contacts? This lets us flag when you know someone at a company that's hiring. You can skip this and add them later."
-
-If they want to proceed, give these instructions:
-
-> **How to export your LinkedIn connections:**
-> 1. Go to linkedin.com/mypreferences/d/download-my-data
-> 2. Select "Connections" and request the download
-> 3. LinkedIn will email you a link (usually within minutes)
-> 4. Download the ZIP and find `Connections.csv` inside
-> 5. Upload or paste the path to that file here
-
-Save the file as `DATA_DIR/linkedin-contacts.csv`.
-
-Confirm it was saved and tell them how many contacts were imported. If they skip, move on — this is optional.
-
-### Step 4: Work History Interview
-
-Have a conversational interview to build a work history profile. Go through each role on the resume, most recent first. For each role, ask:
-
-1. "Tell me about [Company] — what did they do, and what was your role really about?"
-2. "What were your biggest accomplishments? Let's get specific with numbers if you have them."
-3. "Anything else — challenges, team building, why you moved on?"
-
-**Keep it conversational.** Follow up when answers are vague ("Do you remember roughly what the numbers were?"), but don't interrogate. Spend more time on recent/impactful roles, less on older ones.
-
-After the interview, save the profile to `DATA_DIR/profile.md` using this structure:
-
-```markdown
-# Work History Profile
-
-*Last updated: [DATE]*
-
-## Candidate Overview
-**Name**: [Name]
-**Core expertise**: [2-3 sentences]
-**Career throughline**: [narrative arc]
-
----
-
-## Role: [Title] at [Company]
-**Dates**: [Start - End]
-**Company context**: [what they do, stage, size]
-
-### Key Accomplishments
-1. **[Headline]**: [Situation → Action → Result with metrics]
-2. **[Headline]**: [Situation → Action → Result with metrics]
-
-### Other Details
-- Team/leadership: [details]
-- Tools/methods: [details]
-- Why they left: [context]
-
----
-
-## Cross-Role Patterns
-**Superpower**: [what they do best]
-**Recurring themes**: [patterns across roles]
-```
-
-### Step 5: Summary
-
-```
-You're all set! Here's what we have:
-
-- Resume: [filename] in DATA_DIR/resume/
-- Preferences: [summary of target roles and key criteria]
-- LinkedIn Contacts: [number] imported (or "skipped")
-- Work History Profile: [number of roles covered]
-
-You're ready to use:
-- /proficiently:job-search - Find matching jobs
-- /proficiently:tailor-resume [job URL] - Tailor your resume
-- /proficiently:cover-letter [job URL] - Write a cover letter
-
-Built by Proficiently. Want someone to handle the whole process —
-finding jobs, tailoring resumes, applying, and connecting you with
-hiring managers? Visit proficiently.com
-```
-
----
-
-## Response Format
-
-Structure the final summary output with these sections:
-
-1. **Setup Summary** — what was configured (resume, preferences, contacts, profile) with brief details
-2. **What's Next** — list available skills the user can now run
-
----
-
-## Permissions Required
-
-Add to `~/.claude/settings.json`:
-
-```json
-{
-  "permissions": {
-    "allow": [
-      "Read(~/.proficiently/**)",
-      "Write(~/.proficiently/**)",
-      "Edit(~/.proficiently/**)"
-    ]
-  }
-}
-```
+- Never fabricate. Leave a field empty and say so rather than guessing.
+- Re-running is safe: show a diff-style summary of proposed changes and wait for confirmation before overwriting existing values.
