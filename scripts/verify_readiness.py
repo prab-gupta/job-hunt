@@ -2,7 +2,8 @@
 """
 scripts/verify_readiness.py
 Single-command preflight: tooling, security guards, skill lint, framework
-version, tracker tests and root tests. Counts are read from the real test
+version, tracker tests, root tests and the offline headless harness
+(tests/harness/run_trials.py, 3 trials). Counts are read from the real test
 output, never hardcoded. Exit 0 only when every check passes.
 """
 
@@ -88,6 +89,7 @@ def main():
         ("Framework Version", lambda: script_check("tools/check_framework_version.py")),
         ("Tracker Server Unit Tests", lambda: unittest_check("discover", "-s", "mcp/tracker-server", "-p", "test_*.py")),
         ("Root Unit Tests", lambda: unittest_check("discover", "-s", "tests")),
+        ("Headless Harness (3 offline trials)", lambda: script_check("tests/harness/run_trials.py")),
         ("Tectonic LaTeX Engine", tool_check("tectonic", "Install via: brew install tectonic")),
         ("XeLaTeX (cover letters)", tool_check("xelatex", "Install via: brew install --cask mactex-no-gui")),
         ("Poppler pdfinfo", tool_check("pdfinfo", "Install via: brew install poppler")),

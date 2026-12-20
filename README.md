@@ -132,6 +132,7 @@ The server exposes tools for agents (`stats`, `search_rows`, `next_needs_you`, `
 ## Directory Structure
 
 ```
+├── .github/                 # CI workflow, LaTeX smoke Dockerfile, upstream won't-port list
 ├── .agents/skills/          # Portable search CLI skills (jobindex, freehire, linkedin, etc.)
 ├── .claude/
 │   ├── commands/            # Slash command definitions (/apply, /scrape, /setup, etc.)
@@ -153,6 +154,7 @@ The server exposes tools for agents (`stats`, `search_rows`, `next_needs_you`, `
 ├── templates/
 │   ├── applications_template.csv # Empty tracker schema
 │   └── cv/ats_clean/        # ATS CV skeleton (tectonic, optional photo)
+├── tests/                   # Root unittest suite; tests/harness/ = offline headless trials
 ├── tools/
 │   ├── doc_gate.py          # CV/cover-letter fact, LaTeX, font and page gate; mints gate receipts
 │   ├── verify_pdf.py        # Page count + UTF-8 text-layer check
@@ -167,18 +169,52 @@ The server exposes tools for agents (`stats`, `search_rows`, `next_needs_you`, `
 
 ## Testing & Quality Assurance
 
-Run the test suite at any time:
+One offline suite gates every release, locally and in CI (`.github/workflows/ci.yml`).
+It needs no API keys, no LLM and no network: the ATS and the mailbox are local mocks.
 
 ```bash
-# Run tracker server unit tests
-python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'
-
-# Run supply-chain security guards
-python3 tools/security_guards.py
-
-# Run complete readiness check
-python3 scripts/verify_readiness.py
+python3 tools/security_guards.py                 # tracked-file PII/secret scan, hooks, MCP + .gitignore rules
+python3 tools/lint_skills.py                     # skill frontmatter, .agents/.claude copy parity, markdown links
+python3 tools/check_framework_version.py         # methodology edits bump framework_version
+python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'   # tracker MCP rules and receipts
+python3 -m unittest discover -s tests            # root tests, doc/browser/posting gates, harness tests
+python3 tests/harness/run_trials.py --trials 3   # headless trials (below)
+(cd .agents/skills/linkedin-search/cli && bun run typecheck && bun run test)   # repeat for each *-search CLI
+python3 scripts/verify_readiness.py              # all of the Python gates above in one pass, with tool checks
 ```
+
+### Headless trial harness
+
+`tests/harness/run_trials.py` runs repeated trials against a synthetic candidate
+(`tests/harness/synthetic_profile.json`), a local mock ATS (`mock_ats_server.py`: multi-step
+form with `https://` checks, upload and email OTP; a CAPTCHA portal; an explicit rejection; a
+hidden-text prompt-injection posting) and a mock inbox (`mock_email_fixture.py`: a genuine
+confirmation plus spoofed ones). Each trial uses its own temp `TRACKER_ROOT` and a real tracker
+MCP stdio process, drives `posting_guard` -> `hard_gates` -> `doc_gate` -> `browser_guard`
+(lease, stage, validate) -> mock ATS -> `no_confirm` with gate receipts -> email audit ->
+`submitted`, and deletes everything it wrote when it ends.
+
+- `--inject <name>` plants one known regression (tracked PII, skill-copy drift, forbidden claim,
+  unescaped `%`, 1-page CV, 2-page cover letter, missing `https://`, saved OTP, held CDP lease,
+  broken hidden-text guard); the run must then fail.
+- Documents compile with `tectonic` when it and poppler are installed (the cover letter uses
+  `tectonic` as an `xelatex` stand-in when `xelatex` is missing). Without them, or with
+  `--compile injected`, an injected compiler writes marked stand-in PDFs and the summary says
+  `injected`.
+- `--live-smoke` is opt-in and does nothing here: live trials need an LLM agent, a real Chrome on
+  `CDP_URL` and a real mailbox, so they never run in CI. The offline harness cannot see live ATS
+  DOM changes or whether a model follows the prompts.
+
+### Fresh clone checklist
+
+1. `./setup.sh` (creates the gitignored `config/profile.json`, `.env` and tracker CSVs from the
+   templates; no tracked file needs editing).
+2. Install `tectonic` and poppler (`brew install tectonic poppler`); `xelatex` for cover letters.
+3. `python3 scripts/verify_readiness.py` must end with `Framework is ready.`
+
+CI also compiles `cv/main_example.tex` (lualatex) and `cover_letters/cover_example.tex` (xelatex)
+in `.github/docker/latex-smoke.Dockerfile` on `texlive/texlive:latest` and `debian:bookworm`, and
+runs a `tectonic --only-cached` smoke on a hydrated synthetic `ats_clean` CV.
 
 ---
 

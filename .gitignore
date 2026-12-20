@@ -87,6 +87,8 @@ cl_*.*
 cv_*.*
 dummy_cover.tex
 *.txt
+# tools/upstream_triage.py reads this tracked won't-port list.
+!.github/upstream-wontport.txt
 *.html
 /test_*.*
 update_*.*

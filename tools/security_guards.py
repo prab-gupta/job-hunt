@@ -130,6 +130,7 @@ ALLOWED_IGNORE_NEGATIONS = {
     "!.cursor/mcp.json",
     "!.cursor/rules/",
     "!.cursor/rules/skill-routing.mdc",
+    "!.github/upstream-wontport.txt",
 }
 
 # The only MCP servers the template ships, pinned by exact command + args per

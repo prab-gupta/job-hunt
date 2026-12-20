@@ -1,0 +1,4 @@
+# Upstream commits this fork has decided never to port (read by tools/upstream_triage.py).
+# One SHA or SHA prefix per line; text after '#' is a comment. A listed commit stops
+# resurfacing in the triage report. Add the reason next to each entry, for example:
+#   0123abcd  # touches the demo portals this fork removed

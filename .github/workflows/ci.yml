@@ -1,0 +1,144 @@
+# Release gates (R2, R15, R16, R17; plan Verification Contract).
+# Offline by design: no secrets, no LLM keys, no live ATS or mailbox. The only network
+# use is installing toolchains and, on a cache miss, one tectonic bundle warm-up before
+# the offline (`--only-cached`) smoke compile.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TECTONIC_VERSION: "0.17.0"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  guards:
+    name: Security, skill lint, framework version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # check_framework_version diffs against the PR base / HEAD~1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python3 tools/security_guards.py
+      - run: python3 tools/lint_skills.py
+      - run: python3 tools/check_framework_version.py
+      - name: Tracker MCP unit tests
+        run: python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'
+
+  tests:
+    name: Root tests, tectonic smoke, headless harness, readiness
+    runs-on: ubuntu-latest
+    needs: guards
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install poppler and xelatex (cover letters)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends poppler-utils \
+            texlive-xetex texlive-latex-recommended texlive-fonts-recommended
+      - name: Install pinned tectonic
+        run: |
+          curl -fsSL -o tectonic.tgz \
+            "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40${TECTONIC_VERSION}/tectonic-${TECTONIC_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          tar -xzf tectonic.tgz && sudo install tectonic /usr/local/bin/tectonic && rm tectonic tectonic.tgz
+          tectonic --version
+      - name: Restore tectonic bundle cache
+        id: tectonic-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/Tectonic
+          key: tectonic-${{ env.TECTONIC_VERSION }}-${{ hashFiles('templates/cv/ats_clean/template.tex', 'cover_letters/cover.cls') }}
+          restore-keys: tectonic-${{ env.TECTONIC_VERSION }}-
+      - name: Warm the bundle cache (cache miss only; the one network fetch)
+        if: steps.tectonic-cache.outputs.cache-hit != 'true'
+        run: python3 tests/harness/run_trials.py --trials 1
+      - name: Tectonic smoke on a hydrated synthetic ats_clean CV (offline, --only-cached)
+        run: |
+          mkdir -p smoke
+          python3 - <<'PY'
+          import json, sys
+          sys.path[:0] = ["tools", "scripts"]
+          import generate_canonical_cv as gen
+          profile = json.load(open("tests/harness/synthetic_profile.json", encoding="utf-8"))
+          tailoring = {"company": "Smoke Co", "role": "AI Engineer", "url": "https://jobs.example.com/1",
+                       "summary": ["Ships LLM tool-calling workflows", "Builds Playwright test suites",
+                                   "Cut first-response time by 40% & routing errors by half"],
+                       "skills": {"AI & Automation": "MCP, Playwright, n8n", "Software": "Python, TypeScript, SQL"}}
+          open("smoke/cv.tex", "w", encoding="utf-8").write(gen.render_cv(profile, tailoring))
+          PY
+          (cd smoke && tectonic --only-cached --untrusted --chatter minimal cv.tex)
+          python3 tools/verify_pdf.py smoke/cv.pdf --pages 2 --contains "Avery Synthwell" \
+            --contains "Lumen Fixture Labs" --contains "40% & routing errors"
+      - name: Root unit tests (restored suite + gates + harness tests)
+        run: python3 -m unittest discover -s tests
+      - name: Headless harness, 3 trials
+        run: python3 tests/harness/run_trials.py --trials 3
+      - name: Fresh-clone readiness
+        run: python3 scripts/verify_readiness.py
+
+  discover-clis:
+    name: Discover portal CLIs
+    runs-on: ubuntu-latest
+    outputs:
+      clis: ${{ steps.find.outputs.clis }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        run: |
+          clis=$(ls -d .agents/skills/*/cli | while read -r d; do [ -f "$d/package.json" ] && echo "$d"; done \
+            | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "clis=$clis" >> "$GITHUB_OUTPUT"
+
+  cli-checks:
+    name: CLI ${{ matrix.cli }}
+    runs-on: ubuntu-latest
+    needs: discover-clis
+    strategy:
+      fail-fast: false
+      matrix:
+        cli: ${{ fromJson(needs.discover-clis.outputs.clis) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.cli }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run typecheck
+      - run: bun run test
+
+  latex-smoke:
+    name: LaTeX examples (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - leg: texlive-latest
+            base: texlive/texlive:latest
+          - leg: debian-bookworm
+            base: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build smoke image
+        run: docker build --build-arg BASE=${{ matrix.base }} -f .github/docker/latex-smoke.Dockerfile -t latex-smoke .
+      - name: lualatex CV (2 pages) + xelatex cover letter (1 page)
+        run: docker run --rm --network none latex-smoke
