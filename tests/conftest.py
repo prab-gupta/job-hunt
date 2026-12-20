@@ -20,6 +20,8 @@ for _path in (ROOT / "tools", ROOT / "scripts", ROOT / "tests", HARNESS_DIR):
 
 import mock_ats_server  # noqa: E402
 import run_trials  # noqa: E402
+import verify_pdf  # noqa: E402
+from unittest import mock  # noqa: E402
 
 
 @pytest.fixture()
@@ -48,4 +50,5 @@ def mock_ats():
 
 @pytest.fixture()
 def fake_compile():
-    return run_trials.fake_compile
+    with mock.patch.object(verify_pdf, "run_tool", run_trials._run_tool):
+        yield run_trials.fake_compile
