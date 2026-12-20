@@ -129,9 +129,10 @@ def _held(path: Path, lease, now: float):
     if data is None:  # unreadable: treat as held for one default TTL from its last write
         return -DEFAULT_TTL < now - mtime < DEFAULT_TTL, None, mtime + DEFAULT_TTL
     if now < data["renewed_at"] - CLOCK_SKEW:
-        data = json.loads(_body(data.get("holder", ""), data["token_sha256"], data["ttl"], now))
+        text = _body(data.get("holder", ""), data["token_sha256"], data["ttl"], now)
+        data = json.loads(text)
         # ponytail: rebase write races a concurrent release (ms window); fine for a cooperative lease
-        _replace(path, json.dumps(data, indent=2))
+        _replace(path, text)
     return now < data["expires_at"], data, data["expires_at"]
 
 

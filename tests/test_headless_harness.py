@@ -91,7 +91,8 @@ class Regressions(unittest.TestCase):
         })
         for name, (scenario, needle, _why) in run_trials.REGRESSIONS.items():
             with self.subTest(regression=name):
-                report = run_trials.run(trials=1, inject=name)
+                mode = "auto" if name in {"one_page_cv", "two_page_cover"} else "injected"  # only these need real page counts
+                report = run_trials.run(trials=1, inject=name, compile_mode=mode)
                 self.assertFalse(report["ok"], f"{name} did not fail the harness")
                 trial = report["trials"][0]
                 self.assertFalse(trial["scenarios"][scenario]["ok"], f"{name} did not fail {scenario}")
@@ -118,7 +119,7 @@ class Regressions(unittest.TestCase):
 
     def test_cli_exit_code_on_broken_tree(self):
         res = subprocess.run([sys.executable, str(HARNESS / "run_trials.py"), "--trials", "1",
-                              "--inject", "two_page_cover"], cwd=REPO, capture_output=True, text=True, timeout=300)
+                              "--inject", "two_page_cover", "--compile", "injected"], cwd=REPO, capture_output=True, text=True, timeout=300)
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("FAIL", res.stdout)
 

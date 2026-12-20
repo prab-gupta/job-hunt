@@ -294,13 +294,12 @@ def run_gate(tex_path, kind: str, profile: dict, url: str = "", company: str = "
         try:
             pdf, log = compiler(tex_path, kind)
             violations += check_log(log)
+            required = [profile.get("candidate", {}).get("name", "")]
             if kind == "cv":
                 allowed = profile.get("cv_expected_pages") or DEFAULT_CV_PAGES
-                required = [profile.get("candidate", {}).get("name", "")]
                 required += [e.get("company", "") for e in profile.get("experience") or []]
             else:
                 allowed = COVER_PAGES
-                required = [profile.get("candidate", {}).get("name", "")]
             text = verify_pdf.verify_pdf(pdf, allowed, required_text=[r for r in required if r])
             violations += [f"forbidden claim in PDF text: {c}" for c in _claim_hits(profile.get("forbidden_claims"), text)]
         except (GateError, verify_pdf.VerificationError) as exc:

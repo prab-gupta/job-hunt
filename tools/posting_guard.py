@@ -28,6 +28,7 @@ import argparse
 import json
 import re
 import sys
+from pathlib import Path
 from html.parser import HTMLParser
 
 THRESHOLD = 1.25
@@ -258,7 +259,7 @@ def sanitize_research(data, _path: str = ""):
 
 
 def _read(path: str) -> str:
-    return sys.stdin.read() if path == "-" else open(path, encoding="utf-8", errors="replace").read()
+    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8", errors="replace")
 
 
 def main(argv=None) -> int:
