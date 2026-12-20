@@ -1,5 +1,5 @@
 ---
-framework_version: 1.0.0
+framework_version: 1.1.0
 ---
 
 # Application Form Fields
@@ -76,6 +76,16 @@ Include:
 - Short variants where limits may be tighter than expected
 - **`NOTE TO SELF` blocks** for scope reminders and prepared answers to questions the content invites — clearly marked as *not for pasting into the form*
 - A dates quick-reference, so date fields stay consistent without re-deriving them
+
+## Filling the portal (browser)
+
+When an agent types these answers into the portal itself, the browser gates in `AGENTS.md` apply, in this order:
+
+1. `python3 tools/browser_guard.py acquire --holder <agent>` (CDP preflight + lease). `cdp_unreachable`: park `needs_you` / `other`. `cdp_lease_held`: another session is driving Chrome, do not start a second one.
+2. `python3 tools/browser_guard.py stage <doc_gate-approved pdf> --url <posting> --company <co> --role <role>` and upload only the staged `cv_<company>_<role>_<sha8>.pdf`. Before submit, check the `<input type="file">` (or the ATS's attached-file label) shows that exact filename.
+3. Fill fields only from `config/profile.json` and this file's grounded text. LinkedIn/GitHub URLs start with `https://`. Required fields are never blank; a required fact that is not in the profile parks the row instead of a guess.
+4. `python3 tools/browser_guard.py validate <payload.json> --url <posting> --company <co> --role <role>` on the filled form. Refused = do not submit. A one-time/verification code is typed and dropped, never kept in `answer_bank` or the profile. A captcha is `pending` until the human clears it.
+5. Submit, then `release --token <t>`. Pass the three receipt ids (`doc_gate`, `stage_verified_upload`, `validate_form_payload`) with the `no_confirm` tracker update.
 
 ## Verification before handing it over
 

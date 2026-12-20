@@ -102,6 +102,8 @@ REQUIRED_IGNORE_RULES = [
     "applications.csv",
     "data/csvs/applications.csv",
     "loop/",
+    # Staged upload copies of tailored CVs (tools/browser_guard.py stage).
+    "browser_sandbox/",
     "docs/needs-you.md",
     ".cursor/*",
     ".cursor/rules/*",

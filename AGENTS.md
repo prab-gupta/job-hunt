@@ -1,5 +1,5 @@
 ---
-framework_version: 1.3.0
+framework_version: 1.4.0
 ---
 
 # Agent Guidelines: AI Job Search
@@ -26,11 +26,14 @@ To prevent duplication and configuration drift across different AI agent framewo
 ## Browser Agent Execution Rules
 When using browser subagents via `mcp_chrome_devtools` to automate application portals:
 1. **Never run browser agents in parallel.** Attempting to spawn multiple browser subagents simultaneously triggers Chrome's CDP "Allow remote debugging?" popup multiple times and severely locks the websocket. They must be executed strictly **sequentially**.
-2. **Form Autofill Reliability:** External systems like Workday and YC will reject forms unless exact constraints are met. Master profiles and agents must be instructed to:
+2. **CDP lease first.** Before touching the browser run `python3 tools/browser_guard.py acquire --holder <agent>`. It probes `CDP_URL` `/json/version`, then takes the lease in `loop/.cdp.lock` and prints a `token`. `cdp_lease_held` means another session is driving Chrome: wait or move on, never open a second browser. `cdp_unreachable` means Chrome is not there: park the row `needs_you` / `other` (note: Chrome at `CDP_URL` not available) and do not launch one. Renew with `renew --token <t>` on long forms (default TTL 15 min) and always `release --token <t>` when done. Only the token renews or releases; a lease is never taken from a dead PID, only on expiry.
+3. **Form Autofill Reliability:** External systems like Workday and YC will reject forms unless exact constraints are met. Master profiles and agents must be instructed to:
    - Provide LinkedIn/GitHub URLs strictly with the `https://` prefix (e.g., `https://www.linkedin.com/in/...`).
    - Never leave required text-area fields blank.
    - Pause for CAPTCHAs ("I am human") and notify the user to resolve them before clicking Submit.
-3. **Existing Chrome Server Only (CDP_URL / 127.0.0.1:9222)**: Always attach strictly to the existing running Chrome instance at configured `CDP_URL` (default `127.0.0.1:9222`) via Chrome DevTools MCP. Never launch a new Chrome process, open a new browser window, or spawn detached headless browser sessions.
+   - Before clicking Submit, run `python3 tools/browser_guard.py validate <payload.json> --url <posting url> --company <co> --role <role>` on the filled form (`fields` with `required`/`value`, the reusable `answer_bank`, `captcha`: `none` or `human_cleared`). A refusal means do not submit. It mints the `validate_form_payload` receipt.
+4. **Existing Chrome Server Only (CDP_URL / 127.0.0.1:9222)**: Always attach strictly to the existing running Chrome instance at configured `CDP_URL` (default `127.0.0.1:9222`) via Chrome DevTools MCP. Never launch a new Chrome process, open a new browser window, or spawn detached headless browser sessions.
+5. **Staged uploads only.** Upload only the copy made by `python3 tools/browser_guard.py stage <pdf> --url <posting url> --company <co> --role <role>` (add `--kind cover` for a cover letter). It accepts only a PDF matching a fresh passing `doc_gate` receipt for this row, copies it into `BROWSER_UPLOAD_DIR` (default `browser_sandbox/uploads/`, inside the repo so the browser upload tool and the tracker can both reach it) as `cv_<company>_<role>_<sha8>.pdf`, and mints the `stage_verified_upload` receipt. If the upload tool cannot read that path, park `needs_you` / `upload`; never pick a default or older CV. Verify the file input DOM shows the staged filename before submit (the `<input type="file">` file name, or the ATS's attached-file label).
 
 ## Parallel Generation and Robust Extraction
 When generating multiple CVs/Cover Letters for a batch of jobs:
@@ -49,5 +52,5 @@ Every single job application MUST follow this strict 4-step sequence:
 
 ## Automated Email Verification & Final Confirmation (Gmail MCP)
 The lazy-loaded Gmail MCP server (`ServerName: "gmail"`) is connected and must be used for email automation:
-1. **Verification & Security Codes**: When any job portal sends a security code or verification PIN to the candidate email (`CANDIDATE_EMAIL` / `profile.json`), **never prompt the user**. Immediately call `call_mcp_tool(ServerName="gmail", ToolName="list_messages", Arguments={"q": "security code OR verification code", "maxResults": 3})`, retrieve the snippet with `get_message`, parse the code, and enter it into the form.
+1. **Verification & Security Codes**: When any job portal sends a security code or verification PIN to the candidate email (`CANDIDATE_EMAIL` / `profile.json`), **never prompt the user**. Immediately call `call_mcp_tool(ServerName="gmail", ToolName="list_messages", Arguments={"q": "security code OR verification code", "maxResults": 3})`, retrieve the snippet with `get_message`, parse the code, and enter it into the form. A code is single use: never store it in notes, an answer bank or `config/profile.json`.
 2. **Mandatory Final Step (Confirmation Audit)**: For every submitted application, the **mandatory final step** before marking the role complete is checking Gmail MCP for the official confirmation email (e.g. `q: "<Company>"`), extracting confirmation timestamp/subject, and recording in `loop/applications.csv` and `data/csvs/applications.csv`.

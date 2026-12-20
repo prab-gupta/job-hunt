@@ -246,23 +246,26 @@ def compile_doc(tex_path: Path, kind: str) -> tuple[Path, str]:
     return pdf, log
 
 
-def _receipt(root: Path, ok: bool, artifact: Path, url: str, company: str, role: str,
-             violations: list[str]) -> str | None:
-    try:
-        rel = artifact.resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return None
+def write_receipt(root: Path, ok: bool, artifact: Path | None, url: str, company: str, role: str,
+                  violations: list[str], gate: str = "doc_gate", artifact_sha256: str = "") -> str | None:
+    """Write a gate-receipt/v1 file; returns its id (sha256 of the bytes), or None when the
+    artifact sits outside root. artifact=None (validate_form_payload) records only artifact_sha256."""
     body = {
         "schema": "gate-receipt/v1",
-        "gate": "doc_gate",
+        "gate": gate,
         "ok": ok,
         "url": url,
         "company": company,
         "role": role,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-        "artifact_path": rel,
+        "artifact_sha256": artifact_sha256,
     }
+    if artifact is not None:
+        try:
+            body["artifact_path"] = artifact.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return None
+        body["artifact_sha256"] = hashlib.sha256(artifact.read_bytes()).hexdigest()
     if violations:
         body["violations"] = violations
     data = json.dumps(body, sort_keys=True, ensure_ascii=False, indent=2).encode("utf-8")
@@ -305,7 +308,7 @@ def run_gate(tex_path, kind: str, profile: dict, url: str = "", company: str = "
     violations = list(dict.fromkeys(violations))
     ok = not violations
     artifact = pdf if pdf is not None and Path(pdf).is_file() else tex_path
-    rid = _receipt(root, ok, Path(artifact), url, company, role, violations)
+    rid = write_receipt(root, ok, Path(artifact), url, company, role, violations)
     if rid is None and ok:
         ok = False
         violations.append(f"{artifact} is outside {root}; no receipt minted")

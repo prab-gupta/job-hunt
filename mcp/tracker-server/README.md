@@ -42,7 +42,7 @@ Do not pass a password, token, or `JOBS_ACCOUNT_PASSWORD=...` as a tool argument
 
 ## Gate receipts (ATS accepted, `no_confirm`)
 
-Moving a row into `needs_you` / `no_confirm` (with `update_row`, or creating one with `add_row`) means the ATS accepted an application. The call must pass `gate_receipts`: a list of receipt ids, one or more from each gate `doc_gate`, `validate_form_payload` and `stage_verified_upload`. Each id is the sha256 hex of the receipt file `loop/.gate-receipts/<id>.json` (gitignored). The gate tools write those files; a caller passes ids only.
+Moving a row into `needs_you` / `no_confirm` (with `update_row`, or creating one with `add_row`) means the ATS accepted an application. The call must pass `gate_receipts`: a list of receipt ids, one or more from each gate `doc_gate`, `validate_form_payload` and `stage_verified_upload`. Each id is the sha256 hex of the receipt file `loop/.gate-receipts/<id>.json` (gitignored). The gate tools write those files (`tools/doc_gate.py`; `tools/browser_guard.py stage` and `validate`); a caller passes ids only.
 
 Receipt file, `gate-receipt/v1` (UTF-8 JSON; its bytes hash to the file name):
 

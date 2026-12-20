@@ -173,6 +173,9 @@ loop/.needs-you-claims.json
 # Gate receipts (artifact hashes, form payload hashes) and the acceptance/confirmation ledger.
 loop/.gate-receipts/
 loop/.tracker-receipts.json
+# CDP browser lease (tools/browser_guard.py) and staged upload copies of tailored CVs.
+loop/.cdp.lock
+browser_sandbox/
 
 # Gmail sync state (message IDs, subjects - personal data)
 gmail_sync/
