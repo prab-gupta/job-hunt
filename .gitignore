@@ -151,7 +151,9 @@ scripts/debug_*.py
 scripts/medtronic_*.py
 scripts/apply_medtronic.py
 
-# documents/ subfolder contents are personal — only README and folder structure are tracked
+# documents/ contents are personal — only folder structure (.gitkeep) is tracked
+documents/*.csv
+documents/*.json
 documents/cv/**
 documents/linkedin/**
 documents/diplomas/**

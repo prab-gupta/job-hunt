@@ -1,8 +1,13 @@
 # /gmail-sync - Sync Application Status from Gmail
 
-You are scanning the user's Gmail for status signals on tracked job applications (interview invites, assessment links, offers, rejections) and, once approved, writing the detected changes into `job_search_tracker.csv` and `documents/applications/<company>_<role>/outcome.md` - the same two places `/outcome` writes to, in the same schema.
+You are scanning the user's Gmail for two kinds of signal on tracked job applications:
 
-Unlike `/outcome` (which asks the user what happened), `/gmail-sync` classifies real emails on its own - but it never writes on its own. Every classified change is presented as a batch **before** anything touches the tracker or `outcome.md`, and only proceeds once the user approves it (approving the whole batch at once is fine; writing first and flagging it after is not). Because a wrong write silently corrupts application history that `/setup` later calibrates from, every proposed change must cite its source email and every uncertain case must be surfaced instead of guessed. Never treat this command's job as "notice something in an inbox" - it is "propose a correct, sourced line for a permanent record, and write it only once the user says yes."
+1. **Confirmation emails** for rows waiting on proof of submission (`needs_you` / `no_confirm`), which the `apply-auditor` skill turns into `submitted`.
+2. **Outcome signals** (interview invites, assessments, offers, rejections) on `submitted` rows, which are recorded as notes lines. Status does not change.
+
+Everything goes through the `tracker` MCP server (`stats`, `search_rows`, `update_row`, ...; shell fallback `python3 mcp/tracker-server/server.py call <tool> '<json>'`). Never edit `applications.csv` by hand.
+
+Unlike `/outcome` (which asks the user what happened), `/gmail-sync` classifies real emails on its own - but it never writes on its own. Every classified change is presented as a batch **before** anything touches the tracker, and only proceeds once the user approves it (approving the whole batch at once is fine; writing first and flagging it after is not). A wrong write silently corrupts application history, so every proposed change must cite its source email and every uncertain case must be surfaced instead of guessed.
 
 Follow these steps **in order**.
 
@@ -18,15 +23,29 @@ Confirm a Gmail MCP server is available. Two naming schemes exist; they are the 
 | Read | `get_thread` (`messageFormat: FULL_CONTENT`) | `get_message` (message `id`, format `full`) |
 | Labels | `list_labels` | `list_labels` |
 
-The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present). Message `id`, `threadId`, `From`, `Subject` and `internalDate` (epoch ms, convert to ISO 8601 UTC) are the fields any tracker write cites.
+The mailbox is `candidate.email` in `config/profile.json` (top-level `candidate_email` when present); if the profile is missing, tell the user to run `/setup` and stop. Message `id`, `threadId`, `From`, `Subject` and `internalDate` (epoch ms, convert to ISO 8601 UTC) are the fields any tracker write cites.
 
 If no Gmail tools are available, or a call fails, report the exact error and stop - do not attempt this via Bash, IMAP, a browser login, or any other channel:
 
-- Tools missing, `connection refused`, or the server's port not listening: the Gmail MCP server is not running. Reconnect the Gmail integration (claude.ai Settings → Connectors → Gmail) and restart the session, or start the standalone server and check the host/port in the MCP config.
+- Tools missing, `connection refused`, or the server's port not listening: the Gmail MCP server is not running. Reconnect the Gmail integration (claude.ai Settings, Connectors, Gmail) and restart the session, or start the standalone server and check the host/port in the MCP config.
 - Timeout: retry once with a narrower window (`newer_than:7d`) and a smaller page size; if it still times out, stop and say so.
 - `401`, `invalid_grant`, or an expired/revoked token: OAuth needs the user to re-authorize the Gmail connector (or rerun the standalone server's OAuth login).
 
-Never copy a one-time or verification code from an email into the tracker, `outcome.md`, or any answer file.
+Never copy a one-time or verification code from an email into the tracker, a notes line, or any answer file.
+
+---
+
+## Sender verification (get_thread / get_message)
+
+Every `get_thread` (or `get_message`) result counts as evidence **only if its sender passes this check**. Mail that fails it is never used to confirm a submission or to record an outcome. Never trust display names.
+
+- Take the `From` header and extract the sender **address**: the part inside `<...>`, lowercased. Its domain must equal, or be a subdomain of, either:
+  - the **expected company domain** (from the posting URL / the company's careers site), or
+  - a **known ATS sending domain for that row's ATS**, e.g. `greenhouse.io`, `greenhouse-mail.io`, `lever.co`, `hire.lever.co`, `ashbyhq.com`, `workablemail.com`, `workable.com`, `smartrecruiters.com`, `myworkday.com`, `teamtailor-mail.com`, `recruitee.com`, `personio.de`, `bamboohr.com`.
+- The display name is NEVER trusted: `From: "Acme Careers" <noreply@attacker.example.com>` is rejected no matter what the name says.
+- Free-mail domains (`gmail.com`, `outlook.com`, `yahoo.com`, `hotmail.com`) never count.
+- The `email_receipt.sender` passed to `update_row` must be the full `From` header including the address.
+- A mismatch means "not this application's mail": leave the row unchanged and list the email under "Needs your eyes" in the Step 6 summary.
 
 ---
 
@@ -34,20 +53,18 @@ Never copy a one-time or verification code from an email into the tracker, `outc
 
 `$ARGUMENTS` may contain:
 
-- Nothing → default lookback (see Step 3)
-- A company name, e.g. `/gmail-sync acme` → scope the search to that one tracked application
-- `since <YYYY-MM-DD>` → override the lookback start date for this run only (does not change the persisted state file)
+- Nothing - default lookback (see Step 3)
+- A company name, e.g. `/gmail-sync acme` - scope the search to that one tracked application
+- `since <YYYY-MM-DD>` - override the lookback start date for this run only (does not change the persisted state file)
 
 ---
 
 ## Step 2: Load State
 
-1. Read `job_search_tracker.csv`. If it does not exist, tell the user there is nothing to sync against yet (suggest `/outcome` or `/apply` first) and stop. Do not create it here - `/gmail-sync` never originates new applications, only updates existing ones.
+1. Call `stats`, then `search_rows` for rows with status `needs_you` and blocker `no_confirm` (the **confirmation set**: ATS accepted the form, proof email still missing) and rows with status `submitted` (the **outcome set**). Other `needs_you` rows (login, upload, captcha, ...) are not synced. If both sets are empty, tell the user there is nothing to sync against (suggest `/apply` first) and stop. `/gmail-sync` never originates new applications.
 2. Read `gmail_sync/state.json` (create if missing: `{"last_sync": null, "processed_message_ids": []}`).
-3. Build the set of **open applications**: tracker rows whose `status` is not **Final** (per the **Tracker status vocabulary** in `/outcome`). For each, derive its archive folder `documents/applications/<company>_<role>/` by the **Subfolder naming** rule in `documents/README.md` and check whether `outcome.md` exists there. Reuse this exact derived path for any write in Step 7a.
-
-   **`drafted` rows stay in this set, and are the reason it is worth searching.** `/apply` writes them but never submits; the user submits by hand and may not think to run `/outcome`. A reply arriving against a row still marked `drafted` is exactly that case, and the row holds the company name the search needs.
-4. If `$ARGUMENTS` named a company, filter this set to the matching row(s) (case-insensitive). No match → tell the user and stop, do not guess.
+3. If `$ARGUMENTS` named a company, filter both sets to the matching row(s) (case-insensitive). No match - tell the user and stop, do not guess.
+4. For each row note its URL (to derive the expected company domain and ATS) and its notes (to see outcome lines already written).
 
 ---
 
@@ -55,48 +72,52 @@ Never copy a one-time or verification code from an email into the tracker, `outc
 
 Lookback window: `since <date>` argument if given, else `state.last_sync` if set, else `newer_than:30d`.
 
-1. Call `list_labels` and look for a user label whose name suggests job-search email (e.g. contains "job", "application", "career" case-insensitively). Note its `id` if found.
-2. Normalize each open application's company name for matching later (lowercase; strip `inc`, `inc.`, `llc`, `ltd`, `a/s`, `corp`, `corporation`, `group`; strip punctuation; collapse whitespace).
+1. Call `list_labels` and look for a user label whose name suggests job-search email (contains "job", "application", "career", case-insensitive). Note its `id` if found.
+2. Normalize each row's company name for matching (lowercase; strip `inc`, `inc.`, `llc`, `ltd`, `gmbh`, `a/s`, `corp`, `corporation`, `group`; strip punctuation; collapse whitespace).
 3. Build a Gmail query combining (with `OR` groups via `{}`):
    - `label:<id>` if a job-search label was found
-   - A quoted-name OR-group of the open applications' company names, e.g. `{"Acme Corp" "BigCo"}`
-   - A sender-domain OR-group of common ATS platforms: `{from:greenhouse.io from:lever.co from:myworkday.com from:ashbyhq.com from:smartrecruiters.com from:icims.com from:bamboohr.com}`
+   - A quoted-name OR-group of the rows' company names, e.g. `{"Acme Corp" "BigCo"}`
+   - A sender-domain OR-group of common ATS platforms: `{from:greenhouse.io from:lever.co from:myworkday.com from:ashbyhq.com from:smartrecruiters.com from:workable.com from:bamboohr.com}`
    - The lookback bound, e.g. `newer_than:30d` or `after:2026/06/15`
-   - `-in:sent -in:drafts` (status signals come from what employers send you, not what you sent them; the negative operators keep **archived** mail and label-filtered mail in scope - restricting to the Inbox instead would silently drop both, including exactly the mail matched by the job-search label from step 1, since the standard filter that applies such a label also archives it)
+   - `-in:sent -in:drafts` (status signals come from what employers send; the negative operators keep **archived** mail and label-filtered mail in scope, which restricting to the Inbox would silently drop)
 
-Example: `newer_than:30d -in:sent -in:drafts ({"Acme Corp" "BigCo"} OR {from:greenhouse.io from:lever.co from:myworkday.com from:ashbyhq.com})`
+Example: `newer_than:30d -in:sent -in:drafts ({"Acme Corp" "BigCo"} OR {from:greenhouse.io from:lever.co})`
 
-4. Call `search_threads` with `view: THREAD_VIEW_MINIMAL`, `pageSize: 50`, paginating via `pageToken` until exhausted or results are clearly outside the relevant window.
+4. Call `search_threads` with `view: THREAD_VIEW_MINIMAL`, `pageSize: 50`, paginating via `pageToken` until exhausted or clearly outside the window.
 
 ---
 
 ## Step 4: Filter to New Messages
 
-For each returned thread, inspect its messages' IDs against `state.processed_message_ids`. Skip a thread entirely if every message in it is already processed. For threads with unprocessed messages, call `get_thread` with `messageFormat: FULL_CONTENT` to get full bodies - **classification in Step 5 must never be based on the snippet/subject alone**, since snippets truncate the exact phrase that distinguishes "we'd like to schedule a call" from "thanks for applying."
+For each returned thread, check its message IDs against `state.processed_message_ids`. Skip a thread entirely if every message is already processed. For threads with unprocessed messages, call `get_thread` with `messageFormat: FULL_CONTENT` - **classification in Step 5 must never be based on the snippet/subject alone**, since snippets truncate the exact phrase that separates "we'd like to schedule a call" from "thanks for applying."
 
 ---
 
-## Step 5: Classify Each Unprocessed Message
+## Step 5: Verify, Match, Classify
 
-For each new message, first try to match it to one open application: compare the normalized sender domain / display name / subject / body against the normalized company names from Step 3. No confident match (company genuinely absent, or ambiguous between two tracked companies) → do not propose a write; record it in the Step 6 summary as "unmatched" and move to the next message.
+For each new message:
 
-For a matched message, classify by content (require the signal phrase in the subject or the first few lines - a company name appearing only deep in a forwarded thread or newsletter footer is not a signal):
+1. **Sender verification** (section above). A failing message goes to "Needs your eyes" and nothing else happens with it.
+2. **Match** it to one tracked row: compare the verified sender domain / subject / body against the normalized company names (and the row's expected domain/ATS). No confident match (absent, or ambiguous between two tracked companies) - record it as "unmatched" and move on.
+3. **Classify** by content (require the signal phrase in the subject or first few lines - a company name appearing only deep in a forwarded thread or footer is not a signal):
 
-| Signal | Example phrasing | Tracker `status` | `outcome.md` action |
+| Row set | Signal | Example phrasing | Proposed action |
 |---|---|---|---|
-| Application ack | "we've received your application" | `drafted` -> `applied`, otherwise *(no change)* | On a `drafted` row this is the one email that proves the user submitted by hand, and it arrives within a day of them doing so - propose the move with `date` set to the email's date. On any other status it is noise. |
-| OA / assessment | "online assessment", "coding challenge", "complete your assessment", HackerRank/Codility links | `interview` | Tick nearest matching stage checkbox (or add a Notes line if no checkbox fits - assessments aren't always a listed stage) |
-| Interview invite/scheduled | "schedule a call", "phone screen", "technical interview", "next round", "onsite", "final round" | `interview` | Tick the matching stage checkbox with the email's date |
-| Offer extended | "pleased to offer", "extend an offer", "offer letter" | `offer` | Tick "Offer received" checkbox. **Never propose `hired` or `offer_declined` from an email** - accepting or declining is the user's decision, not something to infer. Flag prominently in the Step 6 summary as needing the user's decision, separate from the plain approve/skip table. |
-| Rejection | "moving forward with other candidates", "not selected", "unable to proceed", "decided not to continue" | `rejected` | Set `Status: rejected`, `Date resolved:` to the email's date |
+| Confirmation set (`needs_you` / `no_confirm`) | Application confirmation | "we've received your application", "thank you for applying" naming the company and role | Confirmation audit: follow `.agents/skills/apply-auditor/SKILL.md`. On a pass, `update_row` with `status: submitted`, `actor: "apply-auditor"` and an `email_receipt` {message_id, thread_id, sender (full From header), subject, received_at (ISO 8601 UTC), company, role, snippet?}. If the audit fails, the row stays `needs_you` / `no_confirm`. |
+| Outcome set (`submitted`) | OA / assessment | "online assessment", "coding challenge", HackerRank/Codility links | Append note `outcome YYYY-MM-DD: assessment (<subject>)` |
+| Outcome set | Interview invite | "schedule a call", "phone screen", "technical interview", "next round", "final round" | Append note `outcome YYYY-MM-DD: interview invite (<subject>)` |
+| Outcome set | Offer | "pleased to offer", "extend an offer", "offer letter" | Append note `outcome YYYY-MM-DD: offer (<subject>)`; flag prominently as needing the user's decision (accepting/declining is theirs, never inferred) |
+| Outcome set | Rejection | "moving forward with other candidates", "not selected", "decided not to continue" | Append note `outcome YYYY-MM-DD: rejection (<subject>)` |
 
-**Conflict rule:** if the classified signal contradicts the application's current final-ness (e.g. a "moving forward" email arrives for a company whose tracker row briefly shows a `rejected`-adjacent recent write already, or a rejection arrives after an offer was already proposed this run) - do not propose overwriting it. Record it as a conflict in Step 6 for manual `/outcome` resolution instead.
+Outcome signals never change `status` - the row stays `submitted`. An application acknowledgment on a row already `submitted` is noise.
+
+**Conflict rule:** if a signal contradicts an outcome line already in the row's notes (e.g. a "moving forward" email after a rejection line) or two contradictory signals arrive in one run, do not propose a write. Record it for manual `/outcome` resolution.
 
 ---
 
 ## Step 6: Present Proposed Updates
 
-**Nothing has been written yet.** Present every classified change from Step 5 as a single batch, so the user can review the full picture before anything touches the tracker or `outcome.md`:
+**Nothing has been written yet.** Present every classified change as a single batch:
 
 ```
 ## Gmail Sync - Proposed Updates - YYYY-MM-DD
@@ -104,105 +125,98 @@ For a matched message, classify by content (require the signal phrase in the sub
 Scanned N threads (M new messages) since <lookback date>.
 
 ### Proposed Changes (reply "approve all", or list which to skip, e.g. "skip 2")
-| # | Company | Role | Signal | Current -> Proposed Status | Source Email (date) |
+| # | Company | Role | Signal | Current -> Proposed | Source Email (date) |
 |---|---|---|---|---|---|
-| 1 | ... | ... | Interview invite | applied -> interview | "Subject line" (2026-07-10) |
-| 2 | ... | ... | Offer extended | interview -> offer | "Subject line" (2026-07-12) |
-| 3 | ... | ... | Application ack | drafted -> applied, date -> 2026-07-02 | "Subject line" (2026-07-02) |
+| 1 | ... | ... | Confirmation | needs_you/no_confirm -> submitted (apply-auditor) | "Subject line" (2026-07-10) |
+| 2 | ... | ... | Interview invite | submitted (note appended) | "Subject line" (2026-07-12) |
 
-A row leaving `drafted` shows its date change in the status cell, as row 3 does: that row was never recorded as submitted, so Step 7a is about to replace the drafting date. Say that the date is taken from the email and ask whether the user knows the real submission date - approving the status move should not silently approve a date they can correct.
+### Offers Requiring Your Decision
+- **<Company>** - offer email "<subject>" (date).
 
 ### Needs Manual Review (conflicting signal - not proposed, use /outcome)
-- **<Company>** - <what conflicted and why it wasn't proposed>
+- **<Company>** - <what conflicted>
+
+### Needs your eyes (sender verification failed)
+- "<subject>" from <full From header> - <why it was rejected>
 
 ### Unmatched Emails (no change proposed)
-- "<subject>" from <sender> - looked job-related but couldn't be confidently linked to a tracked application.
+- "<subject>" from <sender> - looked job-related but could not be linked to a tracked application.
 
 ### Stale Applications (30+ days, no activity)
 - **<Company>** - last activity YYYY-MM-DD, still `<status>`.
 ```
 
-If the Proposed Changes table would be empty, say so briefly and skip straight to Step 8 (Update State) - there is nothing to approve. Offers still land in the Proposed Changes table (the tracker moves to `offer`); it's only `hired`/`offer_declined` that are never proposed.
+If the Proposed Changes table would be empty, say so briefly and skip to Step 8.
 
 ---
 
 ## Step 7: Wait for Approval
 
-Stop here and wait for the user's reply. Do not write anything from this run's classification before an explicit response arrives.
+Stop and wait for the user's reply. Do not write anything before an explicit response.
 
-- "approve all" / "yes" / equivalent → every row in the Proposed Changes table proceeds to Step 7a.
-- A partial response, e.g. "approve 1, skip 2" or "just the interview one" → only the specified rows proceed.
-- "no" / decline / no changes wanted → no rows proceed; go straight to Step 8 (Update State).
-
-Approving the whole batch in one reply is expected UX - the requirement is that the reply happens first, not that the user approves row by row.
+- "approve all" / "yes" - every row proceeds to Step 7a.
+- A partial response ("approve 1, skip 2") - only the specified rows proceed.
+- "no" - nothing proceeds; go to Step 8.
 
 ### Step 7a: Write Approved Updates
 
-For every row the user approved:
+For every approved row, one `update_row` call through the tracker MCP:
 
-1. **Tracker (`job_search_tracker.csv`):** update the matched row's `status` column per the Step 5 table, and append to `notes`: `<date> gmail-sync: <signal> ("<email subject>")`. Never restructure the CSV, reorder rows, or touch unrelated rows - same rule `/outcome` follows. The rewrite touches only `status`, `notes` (and `date` when the drafted-rule below fires): preserve every other field of the row, parsed or not, so the `deadline` column written by `/apply` Step 6b - or any column added in the future - is never blanked by a status sync.
+- **Confirmation:** `status: submitted`, `actor: "apply-auditor"`, `email_receipt` as above.
+- **Outcome:** keep `status` unchanged and pass `actor: "apply-auditor"` (the server only accepts a notes change on a submitted row from that actor). Append the notes line `outcome YYYY-MM-DD: <signal> (<subject>)` to the existing notes; never rewrite earlier notes.
 
-   **If the matched row was still `drafted`,** also set `date` to the email's date. The employer replying proves the user submitted by hand without running `/outcome`, so the drafting date now in that column is wrong. The email's date is an upper bound on the real submission date, tight for an ack and loose for a rejection weeks later, which is why Step 6 shows it and lets the user supply the actual date instead.
-2. **`outcome.md`:** tick the relevant stage checkbox (adding the date in parentheses) or update `Status`/`Date resolved` per the table. Append a dated entry to `## Notes`, never overwrite existing Notes history:
-   ```
-   YYYY-MM-DD (via /gmail-sync): <one-line summary of what the email said>. Source: "<subject>" from <sender>, <email date>.
-   ```
-3. If no archive folder/`outcome.md` exists yet for a matched application, create the folder and a minimal `outcome.md` following the exact format in `documents/README.md`, same as `/outcome` would. This is the normal case for a row that was still `drafted`: `/apply` Step 6b writes the tracker row and only `/outcome` Step 3 ever creates the archive, so the folder legitimately does not exist yet. It is also the case for a row added by hand.
-
-Rows the user skipped are left untouched - no tracker write, no `outcome.md` write - but their message IDs are still marked processed in Step 8, so the same email isn't re-proposed every run.
+If the server rejects a write, report its message verbatim and leave the row as it was. Rows the user skipped are left untouched, but their message IDs are still marked processed in Step 8.
 
 ---
 
 ## Step 8: Update State
 
-Add every message ID processed this run - approved, skipped, unmatched, or filtered as noise - to `gmail_sync/state.json`'s `processed_message_ids`, and set `last_sync` to today's date. This makes re-running idempotent - the same email never produces a duplicate proposal, tracker note, or Notes entry.
+Add every message ID processed this run - approved, skipped, unmatched, rejected, or noise - to `gmail_sync/state.json`'s `processed_message_ids`, and set `last_sync` to today's date. Re-running is then idempotent.
 
 ---
 
 ## Step 9: Staleness Check
 
-For open applications with **no** matching activity found this run, check the tracker's `date` column and the most recent dated Notes entry in their `outcome.md`. If the most recent of those is 30+ days old, flag the application as "needs follow-up" in the closing summary below. This is surfaced only - never write anything for staleness.
-
-**Skip `drafted` rows here** - nothing was sent, so no one is late replying.
+For `submitted` rows with no matching activity this run, check `date_applied` and the latest `outcome` note date. If the most recent is 30+ days old, flag "needs follow-up" in the closing summary. Surface only - never write for staleness. Rows in the confirmation set are not stale-flagged here (they are waiting on proof, not on a reply).
 
 ---
 
 ## Step 10: Present Closing Summary
 
-Confirm what actually happened, distinct from the Step 6 proposal:
-
 ```
 ## Gmail Sync - Done - YYYY-MM-DD
 
 ### Written
-| Company | Role | Signal | Tracker Status | Source Email |
+| Company | Role | Signal | Tracker change | Source Email |
 |---|---|---|---|---|
-| ... | ... | Interview invite | applied -> interview | "Subject line", 2026-07-10 |
+| ... | ... | Confirmation | -> submitted | "Subject line", 2026-07-10 |
 
 ### Skipped (not written)
 - **<Company>** - <signal> declined by user.
 
 ### Offers Requiring Your Decision
-- **<Company>** - offer written 2026-07-12 ("<subject>"). Tracker set to `offer`; run `/outcome <company>` to record accept/decline once you decide.
+- **<Company>** - offer noted 2026-07-12 ("<subject>"). Run `/outcome <company>` to record your decision.
+
+### Needs your eyes
+- <sender-verification failures and conflicts>
 
 ### Stale Applications (30+ days, no activity)
-- **<Company>** - last activity YYYY-MM-DD, still `<status>`.
+- **<Company>** - last activity YYYY-MM-DD.
 ```
 
-If nothing was proposed this run, a brief note is enough instead of an empty summary.
-
-If this run pushed the count of applications with a **final** `outcome.md` status to 3+ (or resolved a second application sharing a pattern), suggest the same `/setup` Path A calibration handoff `/outcome` suggests - do not duplicate that logic, just point the user there.
+If nothing was proposed, a brief note is enough.
 
 ---
 
 ## Important Rules
 
-1. **Classify from full email bodies, never snippets.** A status-changing proposal requires having actually fetched and read the message via `get_thread`/`get_message`.
-2. **Nothing is written before the user approves the Step 6 batch.** Approving everything in one reply is fine UX; writing first and flagging it after is not.
-3. **Never propose `hired` or `offer_declined`.** Those require the user's real-world decision; `/gmail-sync` stops at proposing `offer` and flags it.
-4. **A conflicting signal against an already-final or already-written status is a manual-review flag, not a proposed overwrite.** When in doubt, don't propose it - surface it.
-5. **Append-only to `outcome.md` Notes**, same as `/outcome`. Never rewrite or delete existing history.
-6. **Idempotent by message ID.** Re-running must never re-propose, or duplicate a tracker note or Notes entry for, the same email.
-7. **Never fabricate a match.** If the company can't be confidently identified from the email, it goes in "Unmatched," not a guess.
-8. **Read-only against Gmail itself.** This command reads and classifies; it does not label, archive, or delete anything in the user's mailbox.
-9. **All state is personal data.** `gmail_sync/state.json`, `job_search_tracker.csv`, and `documents/applications/**` are gitignored - never suggest committing them.
+1. **Classify from full email bodies, never snippets.** A proposal requires having actually fetched and read the message via `get_thread`/`get_message`.
+2. **Sender verification first.** No evidence from a sender that fails the check, whatever its display name says.
+3. **Nothing is written before the user approves the Step 6 batch.**
+4. **Only the `apply-auditor` flow writes `submitted`**, via `update_row` with `actor: "apply-auditor"` and a full `email_receipt`. This command never sets any other status.
+5. **Outcomes are notes, not statuses.** Interview, assessment, offer and rejection become `outcome YYYY-MM-DD: ...` lines; the row stays `submitted`. Offers are flagged for the user's decision, never resolved.
+6. **A conflicting signal is a manual-review flag, not an overwrite.** When in doubt, surface it.
+7. **Idempotent by message ID.** Never re-propose, or duplicate a note for, the same email.
+8. **Never fabricate a match.** An unidentifiable company goes in "Unmatched".
+9. **Read-only against Gmail itself.** No labeling, archiving or deleting.
+10. **All state is personal data.** `gmail_sync/state.json` and the tracker CSVs are gitignored - never suggest committing them.

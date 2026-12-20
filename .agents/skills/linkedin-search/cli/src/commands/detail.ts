@@ -39,6 +39,8 @@ export async function runDetail(opts: DetailOpts): Promise<number> {
         job.employmentType ? `Employment: ${job.employmentType}` : "",
         job.jobFunction ? `Function: ${job.jobFunction}` : "",
         job.industries ? `Industries: ${job.industries}` : "",
+        job.pay ? `Pay: ${job.pay}` : "",
+        job.hiddenText.length ? `Hidden text stripped: ${job.hiddenText.length} block(s) (untrusted, not shown)` : "",
         "",
         job.description || "(no description)",
         "",

@@ -5,8 +5,7 @@ All notable changes to this project are documented here. The format is based on
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Releases are vetted checkpoints of `master`. If you maintain a personalized fork,
-prefer updating to a tagged release over pulling raw `master` (see
-[SETUP.md, section 8](SETUP.md#8-pulling-upstream-updates-into-your-fork)). The
+prefer updating to a tagged release over pulling raw `master`. The
 `framework_version` markers on methodology files tell you which of your customized
 files a release touched; `python3 tools/check_upstream_updates.py` lists them with
 per-file diff commands.
@@ -14,6 +13,20 @@ per-file diff commands.
 ## [Unreleased]
 
 ### Added
+
+- **Untrusted-posting guard and hard gates (U6)** - `tools/posting_guard.py` ports upstream
+  #971: hidden posting text (display:none, visibility:hidden, `hidden`/`aria-hidden`,
+  font-size:0, opacity:0, off-screen, and inline text/background contrast below 1.25:1)
+  goes to `hidden_blocks`, never to the model; the visible text is framed as untrusted data,
+  and `company_research/*.json` is sanitized the same way. The `linkedin-search` CLI strips
+  the same hidden text before `stripTags()` and reads `JobDetail.pay` only from the
+  posting's own `compensation__salary` box (#941). `tools/hard_gates.py` rejects postings
+  that require an undeclared language, more than `hard_gates.max_years`, an excluded
+  term/stack, a higher degree, or a location outside `geo_preferences`, before tailoring.
+  `/gmail-sync` counts a `get_thread`/`get_message` result only when the sender address
+  domain matches the company or its ATS (#974). Commands and skills now describe one
+  contract (`config/profile.json`, tracker MCP over `applications.csv`, `tectonic`/`xelatex`
+  via `doc_gate`), and `tools/lint_skills.py` checks every tracked markdown link by default.
 
 - **Company-research cache for `/apply` and `/interview`** - `/apply` Step 3's reviewer
   agent and `/interview` Step 2 each independently execute the Company Research

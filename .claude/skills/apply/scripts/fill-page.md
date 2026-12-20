@@ -8,7 +8,7 @@ You will receive:
 1. **ATS type**: lever, greenhouse, workday, or unknown
 2. **Field mapping**: a list of `{label, value, ref}` entries — the approved answer for each field
 3. **Tab ID**: the browser tab to work in
-4. **File paths**: resume and cover letter file paths (for upload fields — flag for manual upload)
+4. **File paths**: the staged CV and cover-letter PDFs (from `python3 tools/browser_guard.py stage ...`) for upload fields
 
 ## Setup
 
@@ -20,12 +20,12 @@ You already have a tab ID — do not create a new tab.
 - Use `form_input(tabId, ref, value)` for text inputs and dropdowns
 - For comboboxes (like Location): `form_input` with the text value, then select from suggestions if they appear
 - For checkboxes: `form_input` with boolean value
-- For file uploads: flag as needing manual upload
+- For file uploads: use the staged file only
 
 ### Greenhouse
 - Use `form_input(tabId, ref, value)` for text inputs and dropdowns
 - For country/location dropdowns: `form_input` with value
-- For file uploads: flag as needing manual upload
+- For file uploads: use the staged file only
 - For the privacy policy checkbox: check it via `form_input`
 
 ### Workday
@@ -34,7 +34,7 @@ You already have a tab ID — do not create a new tab.
 - **Hierarchical dropdowns** (e.g. "How Did You Hear About Us?"): Click to open → use the Search textbox to filter → click the matching option
 - **Radio buttons**: NOT returned by `read_page`. Use `find("Yes")` / `find("No")` to locate them, then click via `computer` at the found coordinates
 - **Read-only fields** (like email pre-filled from Workday account): skip these
-- For file uploads: flag as needing manual upload
+- For file uploads: use the staged file only
 - Scroll through the page to reach fields not in the initial viewport
 
 ### Unknown ATS
@@ -44,10 +44,9 @@ You already have a tab ID — do not create a new tab.
 
 ## File Upload Fields
 
-MCP tools can only upload images. For resume/cover letter PDF/DOCX uploads:
-- Record the field label and the file path
-- Flag as "needs_manual_upload" in the output
-- Do NOT attempt to upload non-image files
+- Upload only the staged copy created by `python3 tools/browser_guard.py stage <pdf> --url ... --company ... --role ...` (never any other CV or cover letter).
+- After uploading, confirm the file input or the ATS attached-file label shows the staged filename.
+- If the upload tool cannot read the staged path, report it under `needs_manual_upload` so the row can be parked `needs_you` / `upload`.
 
 ## Output Format
 
@@ -76,7 +75,8 @@ Return a JSON object:
 - Fill fields in top-to-bottom order as they appear on the page
 - After filling each field, briefly verify the value was accepted (no error state)
 - If a `form_input` call fails, try clicking the field and typing instead
-- Do not click Submit, Send, Save and Continue, or Next buttons — that's the main skill's job
+- Do not click Submit, Send, Save and Continue, or Next buttons - that's the main skill's job
+- Use only the existing Chrome tab; never open a new browser or run in parallel
 - Do not retry a failing field more than twice — add it to fields_failed
 - Do not ask the user anything — all answers are pre-approved
 - Be fast — you're executing a plan, not making decisions

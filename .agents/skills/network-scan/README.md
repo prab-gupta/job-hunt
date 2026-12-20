@@ -1,101 +1,56 @@
-# Network Scan Skill for Claude Code
+# Network Scan Skill
 
-Proactively scan your LinkedIn contacts' companies for job openings that match your profile. Instead of waiting for jobs to appear on search engines, this skill starts from your network and checks if companies where you know someone are hiring.
+Scan your LinkedIn contacts' companies for job openings that match your profile. Instead of waiting for jobs to appear on search engines, start from your network.
 
 ## Features
 
-- **Network-first approach** - leverage your LinkedIn connections for warm introductions
-- **Careers page caching** - first run builds a cache of company careers URLs, subsequent runs are fast
-- **Smart matching** - evaluates roles against your resume and preferences
-- **ATS support** - handles Greenhouse, Lever, Workday, and direct careers pages
-- **Contact mapping** - shows which contact to reach out to at each company
+- Network-first: shows which contact to reach out to at each company
+- Careers page cache: first run builds it, later runs are fast
+- Hard gates (`tools/hard_gates.py`) and fit scoring (`.agents/skills/job-application-assistant/04-job-evaluation.md`)
+- ATS support: Greenhouse, Lever, Workday, Ashby, SmartRecruiters, Workable and direct careers pages
 
 ## Prerequisites
 
-1. [Claude Code CLI](https://claude.ai/code) installed
-2. [Claude in Chrome](https://chromewebstore.google.com/detail/claude-in-chrome) extension installed
-3. Chrome browser running with the extension active
-4. LinkedIn contacts imported via `/proficiently:setup`
+1. `config/profile.json` (run `/setup` if missing)
+2. `documents/linkedin-contacts.csv` (gitignored LinkedIn contacts export)
+3. Chrome running with remote debugging at `CDP_URL`; one session at a time via `tools/browser_guard.py`
 
 ## Usage
 
-### Scan recent contacts (default: 25)
-```bash
-claude "/proficiently:network-scan"
 ```
-
-### Scan a specific number
-```bash
-claude "/proficiently:network-scan 50"
-```
-
-### Scan all contacts
-```bash
-claude "/proficiently:network-scan all"
+network-scan
+network-scan 50
+network-scan all
 ```
 
 ## File Structure
 
-**Plugin files:**
 ```
 network-scan/
-├── SKILL.md                      # Main skill definition
-├── README.md                     # This file
+├── SKILL.md
+├── README.md
 └── scripts/
-    └── evaluate-company.md       # Company evaluation subagent
+    ├── resolve-careers.md
+    └── evaluate-company.md
 ```
 
-**User data (at `user-data/`):**
-```
-user-data/
-├── linkedin-contacts.csv         # LinkedIn contacts export
-├── company-careers.json          # Cached careers page URLs
-├── network-scan-history.md       # Log of all scan results
-├── resume/                       # Your resume PDF/DOCX
-├── preferences.md                # Job matching rules
-└── jobs/                         # Per-job application folders
-```
+Local data (gitignored): `documents/linkedin-contacts.csv`, `documents/company-careers.json`, `documents/applications/<company>_<role>/`.
 
 ## How It Works
 
-1. **Parse contacts** - reads your LinkedIn contacts CSV and extracts unique companies
-2. **Resolve careers pages** - finds each company's careers/jobs page (cached for 7 days)
-3. **Scan for roles** - browses careers pages for openings matching your preferences
-4. **Score matches** - evaluates each role against your resume (High/Medium/Low/Skip)
-5. **Present results** - shows matches with your contact at each company for warm intros
+1. Parse contacts and extract unique companies
+2. Resolve careers pages with WebSearch (cached 7 days)
+3. Sequentially browse careers pages in the single existing Chrome
+4. Sanitize postings, apply hard gates, score fit
+5. Record matches in the tracker as `needs_you` / `other` and present them with your contact
 
 ## Careers Cache
 
-The skill maintains `user-data/company-careers.json` to avoid re-discovering careers pages on every run. Cache entries expire after 7 days and are automatically refreshed.
-
-Supported careers page types:
-- **direct** - company's own careers page (e.g., careers.google.com)
-- **greenhouse** - Greenhouse ATS
-- **lever** - Lever ATS
-- **workday** - Workday ATS
-- **other_ats** - other ATS platforms
-- **not_found** - no careers page could be located
-
-### Updating the Cache
-
-Tell Claude to update entries:
-- *"The careers page for Acme is actually acme.com/jobs"*
-- *"Skip Google from future scans"*
+`documents/company-careers.json` entries expire after 7 days. Types: `direct`, `greenhouse`, `lever`, `workday`, `ashby`, `smartrecruiters`, `workable`, `not_found`. Tell the agent to fix an entry ("careers page for Acme is acme.com/jobs") or skip a company ("skip Google").
 
 ## Troubleshooting
 
-### "No LinkedIn contacts found"
-Run `/proficiently:setup` and import your LinkedIn contacts CSV.
-
-### Careers pages not resolving
-Make sure Chrome is running and the Claude in Chrome extension is active. Some small companies may not have public careers pages.
-
-### Too many companies to scan
-Start with a smaller number: `/proficiently:network-scan 10`. Increase once you've confirmed it works.
-
-### Stale results
-The careers cache refreshes every 7 days. To force a refresh, delete `user-data/company-careers.json` and re-run.
-
-## License
-
-MIT
+- "No LinkedIn contacts found": save your export as `documents/linkedin-contacts.csv`.
+- Careers pages not resolving: some small companies have no public careers page.
+- Too many companies: start smaller (`network-scan 10`).
+- Stale results: delete `documents/company-careers.json` to force a refresh.

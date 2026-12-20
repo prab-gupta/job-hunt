@@ -15,12 +15,14 @@ Checks:
   are valid, agree on MCP server names, and the plugin paths exist
 - Every .claude/commands/*.md starts with a `# /<name>` title
 - .claude/settings.json is valid JSON with a permissions.allow list
-- Relative markdown links resolve. Scope is set by --links:
-    touched (default)  only LINK_SCOPE_TOUCHED docs (docs cleaned up so far)
-    all                every markdown file in the repo (U6 turns this on in CI
-                       once legacy CLAUDE.md/SETUP.md/shared/references refs
-                       are gone; until then it is a report-only mode)
-    off                skip link checks
+- Relative markdown links resolve in a fresh clone. Scope is set by --links:
+    all (default)  every markdown file in the repo. In a git checkout only
+                   tracked .md/.mdc files are scanned and a link target must be
+                   tracked (a file, or a directory holding tracked files), so a
+                   link to a gitignored or local-only file fails here, not on
+                   someone else's clone. Outside git every file on disk counts.
+    touched        only LINK_SCOPE_TOUCHED docs (quick local check)
+    off            skip link checks
 
 Exit code 0 on success, 1 with a failure list otherwise.
 """
@@ -31,6 +33,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,7 +44,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL_TREES = (".agents/skills", ".claude/skills")
-# Docs already cleaned of dead refs; widened as later units clean more.
+# Quick-check subset for --links touched.
 LINK_SCOPE_TOUCHED = ("AGENTS.md", ".cursor/rules/skill-routing.mdc")
 # Local state / build output that must not count towards copy parity.
 PARITY_SKIP_DIRS = {"node_modules", "__pycache__", "job_scraper", ".git"}
@@ -247,7 +250,23 @@ _LINK = re.compile(r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)"
 _EXTERNAL = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//|#|/)", re.I)
 
 
-def check_links_in(root: Path, path: Path) -> list[str]:
+def tracked_paths(root: Path) -> set[str] | None:
+    """Tracked files plus their parent dirs (repo-relative), or None outside git."""
+    try:
+        out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not (root / ".git").exists():
+        return None
+    paths: set[str] = set()
+    for name in out.decode("utf-8", "replace").split("\0"):
+        if name:
+            parts = name.split("/")
+            paths.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+    return paths
+
+
+def check_links_in(root: Path, path: Path, tracked: set[str] | None = None) -> list[str]:
     errors: list[str] = []
     in_fence = False
     for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
@@ -261,7 +280,16 @@ def check_links_in(root: Path, path: Path) -> list[str]:
             if _EXTERNAL.match(target):
                 continue
             target = target.split("#", 1)[0].split("?", 1)[0]
-            if target and not (path.parent / target).exists():
+            if not target:
+                continue
+            dest = (path.parent / target).resolve()
+            ok = dest.exists()
+            if ok and tracked is not None:
+                try:
+                    ok = dest == root.resolve() or str(dest.relative_to(root.resolve())) in tracked
+                except ValueError:
+                    ok = False
+            if not ok:
                 errors.append(f"{rel(root, path)}:{n}: broken link: {m.group(1)}")
     return errors
 
@@ -277,19 +305,23 @@ def markdown_files(root: Path):
 def check_links(root: Path, mode: str) -> list[str]:
     if mode == "off":
         return []
-    files = (
-        markdown_files(root) if mode == "all"
-        else (root / r for r in LINK_SCOPE_TOUCHED if (root / r).is_file())
-    )
+    tracked = tracked_paths(root)
+    if mode != "all":
+        files = [root / r for r in LINK_SCOPE_TOUCHED if (root / r).is_file()]
+    elif tracked is not None:
+        files = [root / p for p in sorted(tracked) if p.endswith((".md", ".mdc")) and (root / p).is_file()
+                 and not set(Path(p).parts) & LINK_SKIP_DIRS]
+    else:
+        files = list(markdown_files(root))
     errors: list[str] = []
     for f in files:
-        errors += check_links_in(root, f)
+        errors += check_links_in(root, f, tracked)
     return errors
 
 
 # --- driver ----------------------------------------------------------------
 
-def run(root: Path = ROOT, links: str = "touched") -> list[str]:
+def run(root: Path = ROOT, links: str = "all") -> list[str]:
     errors: list[str] = []
     skills = [p for tree in SKILL_TREES for p in sorted((root / tree).glob("*/SKILL.md"))]
     commands = sorted((root / ".claude/commands").glob("*.md"))
@@ -310,7 +342,7 @@ def run(root: Path = ROOT, links: str = "touched") -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--links", choices=("touched", "all", "off"), default="touched")
+    ap.add_argument("--links", choices=("all", "touched", "off"), default="all")
     args = ap.parse_args()
     errors = run(ROOT, args.links)
     if errors:

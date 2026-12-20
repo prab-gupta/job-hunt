@@ -100,6 +100,19 @@ class Lint(unittest.TestCase):
         fx.write(self.root, "AGENTS.md", "# A\n[gone](missing.md)\n")
         self.assertFails("AGENTS.md:2: broken link", links="touched")
 
+    def test_default_link_scope_is_all(self):
+        fx.write(self.root, "legacy.md", "[gone](missing.md)\n")
+        self.assertTrue(any("legacy.md" in e for e in ls.run(self.root)))
+
+    def test_link_to_untracked_file_fails_in_git_checkout(self):
+        import subprocess
+        fx.write(self.root, "local_only.md", "x\n")
+        fx.write(self.root, "docs_link.md", "[x](local_only.md)\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
+        subprocess.run(["git", "rm", "-q", "--cached", "local_only.md"], cwd=self.root, check=True)
+        self.assertFails("docs_link.md:1: broken link")
+
     def test_command_title_required(self):
         fx.write(self.root, ".claude/commands/go.md", "no title\n")
         self.assertFails("must start with a '# /<name>' title")

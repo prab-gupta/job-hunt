@@ -27,10 +27,13 @@ From search results, find the company's official careers/jobs page. Prioritize:
 ### 3. Classify the URL Type
 
 - `"direct"` - company's own domain (careers.company.com, company.com/careers, company.com/jobs)
-- `"greenhouse"` - boards.greenhouse.io/company OR company.greenhouse.io
+- `"greenhouse"` - boards.greenhouse.io/company, job-boards.greenhouse.io/company OR company.greenhouse.io
 - `"lever"` - jobs.lever.co/company
 - `"workday"` - *.myworkdayjobs.com or *.wd*.myworkdayjobs.com
-- `"other_ats"` - Ashby (jobs.ashbyhq.com), BambooHR, Jobvite, iCIMS, etc.
+- `"ashby"` - jobs.ashbyhq.com/company
+- `"smartrecruiters"` - jobs.smartrecruiters.com/company
+- `"workable"` - apply.workable.com/company
+- `"other_ats"` - BambooHR, Jobvite, iCIMS, etc.
 - `"not_found"` - no careers page found after searching (set careers_url to null)
 
 ### 4. Common Patterns

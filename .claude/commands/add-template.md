@@ -1,6 +1,6 @@
 # /add-template - Register a Custom CV or Cover Letter Template
 
-You are helping the user register their own CV or cover letter template with the AI Job Search framework — LaTeX, Typst, or any other toolchain that compiles to PDF from the command line. The framework ships with moderncv (banking style) for CVs and a custom `cover.cls` for cover letters. This command lets the user swap in their own template: store the template files, capture usage instructions (source extension, compile command, fonts, style rules, page limits), verify the template compiles, and wire it into the `/apply` workflow so every future application uses it.
+You are helping the user register their own CV or cover letter template with the AI Job Search framework — LaTeX, Typst, or any other toolchain that compiles to PDF from the command line. The framework ships built-in templates (`templates/cv/ats_clean/template.tex` for CVs, compiled with `tectonic`; a `cover.cls` cover letter, compiled with `xelatex -no-shell-escape`); both go through `tools/doc_gate.py`, which compiles them and checks page counts. This command lets the user swap in their own template: store the template files, capture usage instructions (source extension, compile command, fonts, style rules, page limits), verify the template compiles, and wire it into the `/apply` workflow so every future application uses it.
 
 `$ARGUMENTS` may contain a subcommand, a file path, or nothing.
 
@@ -24,7 +24,7 @@ Use Glob with `templates/**/TEMPLATE.md` to find registered templates. For each,
 
 | Name | Type | Source | Toolchain | Fonts | Active |
 |------|------|--------|-----------|-------|--------|
-| <name> | CV / Cover letter | .tex/.typ/... | lualatex/typst/... | <main font> | yes/no |
+| <name> | CV / Cover letter | .tex/.typ/... | tectonic/xelatex/typst/... | <main font> | yes/no |
 ```
 
 A template is **active** if `05-cv-templates.md` (CV) or `06-cover-letter-templates.md` (cover letter) contains an `ACTIVE-TEMPLATE` managed block naming it. If no custom templates exist, say so and explain that `/add-template` registers one. Stop here.
@@ -41,7 +41,7 @@ If `$ARGUMENTS` contains `--use <name>`:
    - **Type:** `CV` or `Cover letter`
    - **Source extension:** e.g. `.tex`, `.typ`
    - **Compile command:** the full declared command
-   - **Engine/toolchain:** e.g. `lualatex`, `typst` (display label)
+   - **Engine/toolchain:** e.g. `tectonic`, `xelatex`, `typst` (display label)
    - **Page limit:** `<N> page(s)`
    - **Fonts:** the full font summary line
 6. Derive the template folder from the manifest path and verify `template<source-extension>` exists in the same folder. If it is missing, stop with an error; the template registration is incomplete.
@@ -75,7 +75,7 @@ Collect:
 1. **Name** - short kebab-case identifier (e.g. `awesome-cv`, `classic-serif`). Must not collide with an existing folder in `templates/`.
 2. **Source extension** - the main file's extension (`.tex`, `.typ`, ...), inferred from the provided source file.
 3. **Compile command** - the full command `/apply` and Step 4's test compile will run, using `<file>` (no extension) as the placeholder for the output basename:
-   - **`.tex` source**: infer the engine the same way as before - if the source uses `fontspec` or loads font files by path, it requires `xelatex` or `lualatex`; tell the user this rather than letting them pick `pdflatex`. Render as `lualatex -interaction=nonstopmode <file>.tex` (or the appropriate engine).
+   - **`.tex` source**: infer the engine the same way as before - if the source uses `fontspec` or loads font files by path, it requires `xelatex` (or `tectonic`); tell the user this rather than letting them pick `pdflatex`. Render as `xelatex -interaction=nonstopmode -no-shell-escape <file>.tex`. Plain CVs use `tectonic <file>.tex` (the CV default).
    - **`.typ` source**: default to `typst compile <file>.typ <file>.pdf` - Typst has a single binary, no engine choice.
    - **Anything else**: no built-in guidance; ask the user for the exact compile command.
 4. **Fonts** - which font(s) the template uses and where they come from:
@@ -106,14 +106,14 @@ Write into it:
 
 - **Type:** CV | Cover letter
 - **Source extension:** .tex | .typ | ...
-- **Engine/toolchain:** lualatex | xelatex | pdflatex | typst | <other> (display label only)
+- **Engine/toolchain:** tectonic (CV default) | xelatex (fontspec / cover letters) | pdflatex | typst | <other> (display label only)
 - **Page limit:** <N> page(s)
 - **Fonts:** <main font> (<bundled in fonts/ | system font - must be installed>)
 - **Class/packages:** <documentclass/imports and any non-standard packages, or "standard">
 
 ## Compile command
 
-    cd <output dir> && <the full declared command, e.g. lualatex -interaction=nonstopmode <file>.tex or typst compile <file>.typ <file>.pdf>
+    cd <output dir> && <the full declared command, e.g. xelatex -interaction=nonstopmode -no-shell-escape <file>.tex or typst compile <file>.typ <file>.pdf>
 
 ## Style rules
 
@@ -171,7 +171,7 @@ Insert (or replace, if one exists) this block immediately after the file's H1 ti
 Rules:
 
 - Exactly **one** managed block per guidance file. Replace the whole block between the `BEGIN`/`END` markers when switching templates; never stack blocks.
-- **`--use default`**: remove the managed block entirely. The stock moderncv / cover.cls guidance below it is untouched and takes over again.
+- **`--use default`**: remove the managed block entirely. The stock ats_clean / cover.cls guidance below it is untouched and takes over again.
 - Do not modify anything outside the markers.
 
 ---
@@ -189,7 +189,7 @@ Present a summary:
 > Useful follow-ups:
 > - `/add-template --list` — see all registered templates
 > - `/add-template --use <other-name>` — switch templates
-> - `/add-template --use default` — go back to the stock <moderncv | cover.cls> template
+> - `/add-template --use default` — go back to the stock <ats_clean | cover.cls> template
 
 ---
 
