@@ -21,7 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
     "sync_tracker",
-    REPO / ".claude/skills/tracker-keeper/sync_tracker.py",
+    REPO / ".agents/skills/tracker-keeper/sync_tracker.py",
 )
 tracker = importlib.util.module_from_spec(_SPEC)
 assert _SPEC.loader is not None
@@ -363,21 +363,28 @@ def _autonomous_queue(rows: list[dict]) -> list[dict]:
     return queued
 
 
-def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool = False) -> dict:
-    """Claim the next autonomous row.
+def next_needs_you(
+    agent: str,
+    root: Path | None = None,
+    include_attempted: bool = False,
+    claim_id: str = "",
+    include_parked: bool = False,
+) -> dict:
+    """Claim the next autonomous row, or re-claim a targeted `needs_you` row by `claim_id`.
 
     Rows with a parked human question or missing fact (see
-    `sync_tracker.is_parked` / `human_line`) are not in the queue. A claim older
-    than the TTL is expired (and counted as an attempt by its holder) so a crashed
-    agent cannot deadlock a row. Rows this agent released or let expire within the
-    attempt cooldown are skipped unless include_attempted. Attempts are persisted
-    in the claims file, so a server restart does not reset them.
+    `sync_tracker.is_parked` / `human_line`) are excluded from the autonomous
+    queue unless `claim_id` and `include_parked=True` are passed for resuming a
+    paused run (still refusing `skipped`, `submitted`, and `no_confirm` rows).
+    A claim older than the TTL is expired (and counted as an attempt by its
+    holder) so a crashed agent cannot deadlock a row.
     """
     root = root or repo_root()
     agent = (agent or "").strip()
     if not agent:
         raise TrackerError("agent is required")
-    _reject_secrets({"agent": agent})
+    claim_id = (claim_id or "").strip()
+    _reject_secrets({"agent": agent, "claim_id": claim_id})
     with tracker_lock(root):
         rows = _read_rows(root)
         queue = _autonomous_queue(rows)
@@ -385,7 +392,14 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
         now = _now()
         ttl = _setting(doc, "ttl_seconds", DEFAULT_CLAIM_TTL)
         cooldown = _setting(doc, "attempt_cooldown_seconds", DEFAULT_ATTEMPT_COOLDOWN)
-        live_keys = {_key_str(row) for row in queue}
+        eligible_keys = {
+            _key_str(row)
+            for row in rows
+            if row.get("status") == "needs_you"
+            and row.get("blocker") != "no_confirm"
+            and (include_parked or not tracker.human_line(row))
+        }
+        live_keys = {_key_str(row) for row in queue} | eligible_keys
         claims = []
         for claim in doc["claims"]:
             if claim.get("id") not in live_keys:
@@ -396,10 +410,19 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
             claims.append(claim)
         doc["claims"] = claims
         doc["attempts"] = [item for item in doc["attempts"] if _age(item.get("at"), now) <= cooldown]
-        held = next((claim for claim in claims if claim.get("agent") == agent), None)
+        held = next(
+            (
+                claim
+                for claim in claims
+                if claim.get("agent") == agent and (not claim_id or claim.get("id") == claim_id)
+            ),
+            None,
+        )
         if held:
-            for row in queue:
-                if _key_str(row) == held["id"]:
+            for row in rows:
+                if _key_str(row) == held["id"] and _key_str(row) in (
+                    eligible_keys if claim_id else {_key_str(q) for q in queue}
+                ):
                     held["claimed_at"] = now.isoformat()  # calling again renews the lease
                     _save_claims_doc(root, doc)
                     return {"row": row, "claim": held, "already_held": True}
@@ -407,13 +430,18 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
         tried = set() if include_attempted else {
             item.get("id") for item in doc["attempts"] if item.get("agent") == agent
         }
-        for row in queue:
+        candidates = (
+            [row for row in rows if _key_str(row) == claim_id and _key_str(row) in eligible_keys]
+            if claim_id
+            else queue
+        )
+        for row in candidates:
             ident = _claim_id(row)
-            claim_id = ident["kind"] + "\n" + ident["value"]
-            if claim_id in taken or claim_id in tried:
+            row_claim_id = ident["kind"] + "\n" + ident["value"]
+            if row_claim_id in taken or row_claim_id in tried:
                 continue
             claim = {
-                "id": claim_id,
+                "id": row_claim_id,
                 "kind": ident["kind"],
                 "value": ident["value"],
                 "agent": agent,
@@ -858,6 +886,8 @@ TOOLS = [
             "properties": {
                 "agent": {"type": "string"},
                 "include_attempted": {"type": "boolean"},
+                "claim_id": {"type": "string"},
+                "include_parked": {"type": "boolean"},
             },
             "required": ["agent"],
             "additionalProperties": False,
@@ -1002,6 +1032,8 @@ def _call_tool(name: str, arguments: dict) -> dict:
         return next_needs_you(
             arguments.get("agent", ""),
             include_attempted=bool(arguments.get("include_attempted", False)),
+            claim_id=arguments.get("claim_id", ""),
+            include_parked=bool(arguments.get("include_parked", False)),
         )
     if name == "release_claim":
         return release_claim(arguments.get("agent", ""), arguments.get("claim_id", ""))

@@ -259,6 +259,62 @@ class ParkedAndAttemptedTests(unittest.TestCase):
         line = next(line for line in text.splitlines() if "Parky" in line)
         self.assertIn("parked question", line)
 
+    def test_next_needs_you_targeted_claim_id_reclaims_paused_row(self) -> None:
+        server.add_row(
+            {
+                "company": "Orbital",
+                "role": "AI Engineer",
+                "url": "https://example.com/jobs/orbital",
+                "source": "test",
+                "status": "needs_you",
+                "blocker": "other",
+                "notes": "open",
+            },
+            "sweeper",
+            root=self.root,
+        )
+        # Claim existing autonomous rows first so runner-2 picks Orbital.
+        server.next_needs_you("runner-1", root=self.root)
+        server.next_needs_you("runner-1b", root=self.root)
+        orbital_claim = server.next_needs_you("runner-2", root=self.root)
+        self.assertEqual(orbital_claim["row"]["company"], "Orbital")
+        claim_id = orbital_claim["claim"]["id"]
+        # Pause: update blocker to captcha and release claim (which adds a cooldown attempt).
+        server.update_row(
+            match_url="https://example.com/jobs/orbital",
+            patch={"blocker": "captcha", "notes": "solve captcha at portal"},
+            actor="needs-you-drainer",
+            root=self.root,
+        )
+        server.release_claim("runner-2", claim_id, root=self.root)
+        # Untargeted next_needs_you cannot pick the captcha row.
+        self.assertIsNone(server.next_needs_you("runner-3", root=self.root)["row"])
+        # Targeted resume with claim_id + include_attempted + include_parked re-claims Orbital.
+        resumed = server.next_needs_you(
+            "runner-2",
+            root=self.root,
+            include_attempted=True,
+            claim_id=claim_id,
+            include_parked=True,
+        )
+        self.assertEqual(resumed["row"]["company"], "Orbital")
+        self.assertEqual(resumed["claim"]["id"], claim_id)
+        # Targeted claim_id still refuses skipped/submitted/no_confirm rows.
+        server.update_row(
+            match_url="https://example.com/jobs/orbital",
+            patch={"status": "skipped", "notes": "not_a_fit: closed"},
+            actor="needs-you-drainer",
+            root=self.root,
+        )
+        refused = server.next_needs_you(
+            "runner-2",
+            root=self.root,
+            include_attempted=True,
+            claim_id=claim_id,
+            include_parked=True,
+        )
+        self.assertIsNone(refused["row"])
+
 
 class StatusContractTests(unittest.TestCase):
     def test_confirmed_label_is_never_submitted(self) -> None:
