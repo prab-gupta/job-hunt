@@ -140,7 +140,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.0"
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # @bunli peer-depends on the npm `bun` package; with --ignore-scripts its .bin shim is an
+      # un-installed placeholder that `bun run test` would pick first. Drop it so scripts run on
+      # the pinned toolchain bun above (same version) and no dependency install script runs.
+      - run: |
+          bun install --frozen-lockfile --ignore-scripts
+          rm -f node_modules/.bin/bun node_modules/.bin/bunx
       - run: bun run typecheck
       - run: bun run test
 
