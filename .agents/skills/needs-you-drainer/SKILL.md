@@ -81,4 +81,4 @@ Do not commit. Write through `update_row` (MCP, or `python3 mcp/tracker-server/s
 
 ## Do not touch
 
-`.claude/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.
+`.agents/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.

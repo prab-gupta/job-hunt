@@ -19,7 +19,9 @@ If no MCP client is connected, call the same tool from a shell: `python3 mcp/tra
 
 `next_needs_you` never returns `no_confirm` rows, so the drainer will not hand them to you. After each application batch, fetch them yourself: `search_rows` with `status=needs_you` and `blocker=no_confirm`. Read the ATS-acceptance evidence in each row's `notes`. Then run the Gmail check below for each row. Do not resubmit a role merely because its email is missing. Match account-verification mail and application-confirmation mail separately, using the role or requisition and a time window that starts at the acceptance time.
 
-Run only for rows that `needs-you-drainer` left at `needs_you` / `no_confirm` after an ATS accept, or a row that is already `submitted` and needs the confirmation checked. A thanks page, a redirect, or an agent saying "submitted" is not a confirmation.
+Run only for rows that `needs-you-drainer` left at `needs_you` / `no_confirm` after an ATS accept. An already `submitted` row is never re-audited: the server refuses `email_receipt` on any transition other than `needs_you` / `no_confirm` to `submitted`.
+
+Rows finished by hand (the candidate submitted outside the guarded flow) cannot reach `submitted`: the server requires a `no_confirm` acceptance backed by `gate_receipts` (`doc_gate`, `validate_form_payload`, `stage_verified_upload`) and then an `email_receipt`. The real path is to move the row to `needs_you` / `no_confirm` with those receipts, which only exist if the application went through the gate tools. Without receipts, record the manual completion in `notes` only and keep the row `needs_you` with blocker `other`; never fake receipts or type a `gmail:` note. A thanks page, a redirect, or an agent saying "submitted" is not a confirmation.
 
 Read the tracker first and find the row by dedupe key (normalized URL, or company + role when there is no URL).
 
@@ -83,4 +85,4 @@ Do not commit. Write only through `update_row` (MCP or the `server.py call` CLI)
 
 ## Do not touch
 
-`.claude/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.
+`.agents/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.

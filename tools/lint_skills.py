@@ -344,6 +344,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--links", choices=("all", "touched", "off"), default="all")
     args = ap.parse_args()
+    if yaml is None and os.environ.get("CI"):
+        print("lint_skills: PyYAML is required in CI (pip install pyyaml); the stdlib fallback is local-only")
+        return 1
     errors = run(ROOT, args.links)
     if errors:
         print(f"lint_skills: {len(errors)} failure(s) (links={args.links})")

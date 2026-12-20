@@ -10,6 +10,8 @@ argument-hint: "job URL, 'last' to use most recent job, or 'current' to fill the
 
 Fill out job application forms on Greenhouse, Lever, Workday and similar ATSs through the existing Chrome. This skill stages and fills; it never marks anything `submitted` (only the `apply-auditor` skill does, from an email receipt).
 
+Shared runbook: for the grounding audit, PDF inspection and verification checklist follow `.claude/commands/apply.md` Steps 3-6 (not duplicated here).
+
 ## Quick Start
 
 - `apply` - ask for a job URL or use the most recent job

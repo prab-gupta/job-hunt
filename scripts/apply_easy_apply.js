@@ -1,4 +1,3 @@
-const puppeteer = require('puppeteer-core');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -53,6 +52,7 @@ function checkStaged(pdfPath) {
 }
 
 async function applyToJob(jobId, pdfPath) {
+  const puppeteer = require('puppeteer-core'); // lazy: guards stay testable without the browser dependency
   const answers = loadAnswers();
   const staged = checkStaged(pdfPath);
   const resolvedPdfPath = staged.resolved;
@@ -402,4 +402,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { applyToJob };
+module.exports = { applyToJob, checkStaged, loadAnswers };

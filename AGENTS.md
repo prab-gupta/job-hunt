@@ -1,5 +1,5 @@
 ---
-framework_version: 1.5.0
+framework_version: 1.6.0
 ---
 
 # Agent Guidelines: AI Job Search
@@ -15,7 +15,8 @@ To prevent duplication and configuration drift across different AI agent framewo
 2. **Canonical Skill Root (`.agents/skills/`):**
    - [.agents/skills/](.agents/skills/) is the canonical, cross-IDE skill root (Claude Code, Antigravity, Cursor, Codex). Every skill and the six portal search CLIs are edited there and only there.
    - [.claude/skills/](.claude/skills/) holds parity-checked real copies (never symlinks, which break on Windows and zip downloads). After editing, run `python3 tools/sync_skills.py`; `python3 tools/lint_skills.py` fails on any drift.
-   - Slash-command workflows live in [.claude/commands/](.claude/commands/). Do not duplicate these rules elsewhere.
+   - Slash-command workflows live in [.claude/commands/](.claude/commands/). Do not duplicate these rules elsewhere. Non-Claude agents: the commands `rank`, `expand`, `outcome`, `interview`, `reset`, `html-report`, `add-portal` and `add-template` are runbooks at `.claude/commands/<name>.md`; for applying, `.claude/commands/apply.md` Steps 3-6 (grounding audit, PDF inspection, verification checklist) are the shared runbook.
+   - The tracker MCP resolves its data from `TRACKER_ROOT`; the plugin manifest sets it to `${CLAUDE_PROJECT_DIR}`, while other IDEs rely on the repo checkout being the workspace.
 3. **IDE Manifests:**
    - `.claude-plugin/plugin.json` (Claude Code plugin), `.mcp.json` (project MCP), `.cursor/mcp.json` and `.cursor/rules/skill-routing.mdc` (Cursor). MCP servers and hooks are pinned by `tools/security_guards.py`: add a server or command there in the same PR, and keep all three MCP manifests in sync.
 4. **Portal Search Skills:**
@@ -24,7 +25,7 @@ To prevent duplication and configuration drift across different AI agent framewo
    - `python3 scripts/verify_readiness.py` runs the security guards, skill lint, framework-version check and tests in one pass.
 
 ## Browser Agent Execution Rules
-When using browser subagents via `mcp_chrome_devtools` to automate application portals:
+When automating application portals, use your IDE's Chrome DevTools / CDP MCP attached to `CDP_URL` (no IDE-specific tool name is assumed):
 1. **Never run browser agents in parallel.** Attempting to spawn multiple browser subagents simultaneously triggers Chrome's CDP "Allow remote debugging?" popup multiple times and severely locks the websocket. They must be executed strictly **sequentially**.
 2. **CDP lease first.** Before touching the browser run `python3 tools/browser_guard.py acquire --holder <agent>`. It probes `CDP_URL` `/json/version`, then takes the lease in `loop/.cdp.lock` and prints a `token`. `cdp_lease_held` means another session is driving Chrome: wait or move on, never open a second browser. `cdp_unreachable` means Chrome is not there: park the row `needs_you` / `other` (note: Chrome at `CDP_URL` not available) and do not launch one. Renew with `renew --token <t>` on long forms (default TTL 15 min) and always `release --token <t>` when done. Only the token renews or releases; a lease is never taken from a dead PID, only on expiry.
 3. **Form Autofill Reliability:** External systems like Workday and YC will reject forms unless exact constraints are met. Master profiles and agents must be instructed to:
@@ -32,12 +33,12 @@ When using browser subagents via `mcp_chrome_devtools` to automate application p
    - Never leave required text-area fields blank.
    - Pause for CAPTCHAs ("I am human") and notify the user to resolve them before clicking Submit.
    - Before clicking Submit, run `python3 tools/browser_guard.py validate <payload.json> --url <posting url> --company <co> --role <role>` on the filled form (`fields` with `required`/`value`, the reusable `answer_bank`, `captcha`: `none` or `human_cleared`). A refusal means do not submit. It mints the `validate_form_payload` receipt.
-4. **Existing Chrome Server Only (CDP_URL / 127.0.0.1:9222)**: Always attach strictly to the existing running Chrome instance at configured `CDP_URL` (default `127.0.0.1:9222`) via Chrome DevTools MCP. Never launch a new Chrome process, open a new browser window, or spawn detached headless browser sessions.
+4. **Existing Chrome Server Only (CDP_URL / 127.0.0.1:9222)**: Always attach strictly to the existing running Chrome instance at configured `CDP_URL` (default `127.0.0.1:9222`) via that CDP MCP. Never launch a new Chrome process, open a new browser window, or spawn detached headless browser sessions.
 5. **Staged uploads only.** Upload only the copy made by `python3 tools/browser_guard.py stage <pdf> --url <posting url> --company <co> --role <role>` (add `--kind cover` for a cover letter). It accepts only a PDF matching a fresh passing `doc_gate` receipt for this row, copies it into `BROWSER_UPLOAD_DIR` (default `browser_sandbox/uploads/`, inside the repo so the browser upload tool and the tracker can both reach it) as `cv_<company>_<role>_<sha8>.pdf`, and mints the `stage_verified_upload` receipt. If the upload tool cannot read that path, park `needs_you` / `upload`; never pick a default or older CV. Verify the file input DOM shows the staged filename before submit (the `<input type="file">` file name, or the ATS's attached-file label).
 
 ## Parallel Generation and Robust Extraction
 When generating multiple CVs/Cover Letters for a batch of jobs:
-1. **Parallel Drafting:** Spawn `research` subagents in parallel to fetch job requirements, apply templates, and generate raw LaTeX code.
+1. **Parallel Drafting:** Delegate per-posting drafting (fetch requirements, apply templates, generate raw LaTeX) to a parallel subagent if your IDE has one, otherwise run the postings sequentially.
 2. **Robust Extraction:** Do not use fragile `bash` or `awk` scripts to pull LaTeX from the `transcript_full.jsonl` logs. Since JSON encodes newlines as `\n`, use a robust `python` or Node script to `json.loads()` the transcript, locate the `PLANNER_RESPONSE` steps containing `send_message`, and extract the `Message` string using `re.findall()`.
 3. **Mandatory PDF Compilation:** Always compile generated LaTeX CVs and Cover Letters to PDF immediately upon extraction: through `tools/doc_gate.py` (CVs: `tectonic --untrusted`; cover letters: `xelatex -no-shell-escape` with `openin_any=p` from `cover_letters/`, because `cover.cls` needs fontspec and its Raleway fonts). Do not use a blanket `pdflatex`. The gate enforces page counts: a CV must have a page count listed in `cv_expected_pages` in `config/profile.json` (default `[1, 2]`; never pad a CV with invented history to reach 2 pages), a cover letter exactly 1 page.
 
@@ -51,6 +52,6 @@ Every single job application MUST follow this strict 4-step sequence:
 
 
 ## Automated Email Verification & Final Confirmation (Gmail MCP)
-The lazy-loaded Gmail MCP server (`ServerName: "gmail"`) is connected and must be used for email automation:
-1. **Verification & Security Codes**: When any job portal sends a security code or verification PIN to the candidate email (`CANDIDATE_EMAIL` / `profile.json`), **never prompt the user**. Immediately call `call_mcp_tool(ServerName="gmail", ToolName="list_messages", Arguments={"q": "security code OR verification code", "maxResults": 3})`, retrieve the snippet with `get_message`, parse the code, and enter it into the form. A code is single use: never store it in notes, an answer bank or `config/profile.json`.
+A Gmail MCP must be installed by the user: it is not bundled and none of the manifests (`.mcp.json`, `.cursor/mcp.json`, `.claude-plugin/plugin.json`) declare it. `python3 scripts/verify_readiness.py` reports it as optional info. Tools are named `list_messages` / `get_message` (standalone server) or `search_threads` / `get_thread` (Claude.ai connector); use whichever is connected.
+1. **Verification & Security Codes**: When any job portal sends a security code or verification PIN to the candidate email (`CANDIDATE_EMAIL` / `profile.json`), **never prompt the user**. Search recent mail (e.g. query `security code OR verification code`, 3 results), read the message, parse the code, and enter it into the form. A verification code goes only into the form field, never into any tool call's notes, `email_receipt` or tracker argument. A code is single use: never store it in notes, an answer bank or `config/profile.json`.
 2. **Mandatory Final Step (Confirmation Audit)**: For every submitted application, the **mandatory final step** before marking the role complete is checking Gmail MCP for the official confirmation email (e.g. `q: "<Company>"`), extracting confirmation timestamp/subject, and recording in `loop/applications.csv` and `data/csvs/applications.csv`.

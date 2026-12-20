@@ -54,9 +54,11 @@ One practical warning: when you open a PR from a fork, GitHub targets this upstr
 
 Claude Code is the reference runtime: it is what the maintainer runs daily and what every methodology change is verified on. A parallel command tree for another runtime (Codex, Antigravity, Gemini CLI, ...) would ship untested on every change - CI cannot run those harnesses - and each accepted runtime makes the next one harder to refuse. It is the same arithmetic that keeps market-specific portals in forks.
 
+Skills are canonical under `.agents/skills/` (the cross-IDE root); `.claude/skills/` holds parity-checked real copies made by `python3 tools/sync_skills.py`, and `tools/lint_skills.py` fails on drift. Edit `.agents/skills/` only.
+
 What upstream maintains for other runtimes instead:
 
-- The portal search skills in `.agents/skills/` use the portable Agent Skills format (`SKILL.md` per portal) and are auto-discovered by Codex and Antigravity today.
+- The skills in `.agents/skills/` (canonical; `.claude/skills/` is the parity copy) use the portable Agent Skills format (`SKILL.md` per portal) and are auto-discovered by Codex and Antigravity today.
 - The root `AGENTS.md` points any agent at the canonical workflow specs and the profile entry point.
 - Framework instruction files carry `framework_version` markers, so a runtime fork can track methodology changes precisely (`python3 tools/check_upstream_updates.py`).
 

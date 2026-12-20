@@ -14,7 +14,8 @@ Browser agents run one at a time. LinkedIn and GitHub URLs use an `https://` pre
 ## Use these
 
 - Scrape: `.agents/skills/job-scraper` and `.agents/skills/*-search`
-- Apply: `.agents/skills/apply`
+- Apply: `.agents/skills/apply`; shared runbook for grounding audit, PDF inspection and checklist is `.claude/commands/apply.md` Steps 3-6
+- Commands `rank`, `expand`, `outcome`, `interview`, `reset`, `html-report`, `add-portal`, `add-template` are runbooks at `.claude/commands/<name>.md`; read and follow the file
 - CV: `.agents/skills/tailor-resume`
 - Cover letter: `.agents/skills/cover-letter`
 - Tracker: the `tracker` MCP server in `.cursor/mcp.json`; `.agents/skills/tracker-keeper` is the only writer that commits

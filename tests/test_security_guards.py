@@ -52,6 +52,28 @@ class SecurityGuards(unittest.TestCase):
         fx.write_json(self.root, ".claude/settings.json", {"permissions": {"allow": ["Bash(*)"]}})
         self.assertFails("permission not in the reviewed allowlist")
 
+    def test_settings_extra_keys_fail(self):
+        for extra in ({"env": {"X": "1"}}, {"apiKeyHelper": "sh x"}, {"statusLine": {"type": "command"}},
+                      {"enableAllProjectMcpServers": True}):
+            fx.write_json(self.root, ".claude/settings.json", {"permissions": {"allow": []}, **extra})
+            self.assertFails("unreviewed top-level key")
+        for perm in ({"deny": []}, {"ask": []}, {"defaultMode": "bypassPermissions"}):
+            fx.write_json(self.root, ".claude/settings.json", {"permissions": {"allow": [], **perm}})
+            self.assertFails("unreviewed permissions key")
+        fx.write_json(self.root, ".claude/settings.json", {"$schema": "x", "permissions": {"allow": []}})
+        self.assertEqual(self.errors(), [])
+
+    def test_plugin_tracker_root_env_allowed_but_other_env_fails(self):
+        p = self.root / ".claude-plugin/plugin.json"
+        data = json.loads(p.read_text())
+        data["mcpServers"]["tracker"] = {"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/tracker-server/server.py"],
+                                         "env": {"TRACKER_ROOT": "${CLAUDE_PROJECT_DIR}"}}
+        p.write_text(json.dumps(data))
+        self.assertEqual(self.errors(), [])
+        data["mcpServers"]["tracker"]["env"] = {"NODE_OPTIONS": "--require x"}
+        p.write_text(json.dumps(data))
+        self.assertFails("command/args not in the reviewed allowlist")
+
     def test_unallowlisted_negation_fails(self):
         with open(self.root / ".gitignore", "a") as f:
             f.write("!salary_data.json\n")

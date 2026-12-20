@@ -60,21 +60,33 @@ for csv in applications.csv data/csvs/applications.csv loop/applications.csv; do
     fi
 done
 
-# 5. Build search skills
+# 5. Build search skills (portal CLIs are optional; a failed install where a package manager exists is an error)
 echo "Installing search CLI dependencies..."
-for skill_dir in .agents/skills/*-search/cli; do
-    if [ -d "$skill_dir" ]; then
-        echo "  Configuring $(basename $(dirname "$skill_dir"))..."
-        (
-            cd "$skill_dir"
-            if [ "$HAS_BUN" = true ]; then
-                bun install --silent 2>/dev/null || true
-            elif [ "$HAS_NPM" = true ]; then
-                npm install --silent 2>/dev/null || true
-            fi
-        )
-    fi
-done
+FAILED_INSTALLS=()
+if [ "$HAS_BUN" = true ] || [ "$HAS_NPM" = true ]; then
+    for skill_dir in .agents/skills/*-search/cli; do
+        [ -d "$skill_dir" ] || continue
+        echo "  Configuring $(basename "$(dirname "$skill_dir")")..."
+        if [ "$HAS_BUN" = true ]; then
+            install_cmd=(bun install --silent)
+        else
+            install_cmd=(npm install --silent)
+        fi
+        if ! log=$(cd "$skill_dir" && "${install_cmd[@]}" 2>&1); then
+            echo "$log" | tail -n 5 | sed 's/^/      /'
+            FAILED_INSTALLS+=("$skill_dir")
+        fi
+    done
+else
+    echo "  [!] Warning: no bun/npm, skipped portal CLI installs (optional; install bun and re-run)."
+fi
+
+if [ "${#FAILED_INSTALLS[@]}" -gt 0 ]; then
+    echo ""
+    echo "ERROR: dependency install failed for:" >&2
+    printf '  - %s\n' "${FAILED_INSTALLS[@]}" >&2
+    exit 1
+fi
 
 echo ""
 echo "=== Setup complete! ==="

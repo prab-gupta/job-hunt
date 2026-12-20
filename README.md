@@ -178,6 +178,7 @@ python3 tools/lint_skills.py                     # skill frontmatter, .agents/.c
 python3 tools/check_framework_version.py         # methodology edits bump framework_version
 python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'   # tracker MCP rules and receipts
 python3 -m unittest discover -s tests            # root tests, doc/browser/posting gates, harness tests
+node --test tests/apply_easy_apply.test.js       # Easy Apply upload guard
 python3 tests/harness/run_trials.py --trials 3   # headless trials (below)
 (cd .agents/skills/linkedin-search/cli && bun run typecheck && bun run test)   # repeat for each *-search CLI
 python3 scripts/verify_readiness.py              # all of the Python gates above in one pass, with tool checks

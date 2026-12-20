@@ -47,6 +47,12 @@ class Packaging(unittest.TestCase):
                 self.assertTrue((d / "SKILL.md").is_file(), f"{tree}/{name}/SKILL.md")
         self.assertTrue((ROOT / ".agents/skills/linkedin-search/cli/src/cli.ts").is_file())
 
+    def test_canonical_skills_do_not_link_into_claude_skills(self):
+        # Canonical skills (and their parity copies) must point at .agents/skills, never at the copy tree.
+        for name in ("apply-auditor", "coordinator", "needs-you-drainer", "sweeper", "upskill", "job-scraper"):
+            text = (ROOT / ".agents/skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertNotIn(".claude/skills", text, name)
+
     def test_no_symlinks_in_skill_trees(self):
         for tree in (".agents/skills", ".claude/skills"):
             links = [p for p in (ROOT / tree).rglob("*") if p.is_symlink() and "node_modules" not in p.parts]

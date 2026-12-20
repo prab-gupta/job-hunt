@@ -24,7 +24,7 @@ If no MCP client is connected, call the same tools from a shell (`python3 mcp/tr
 
 ## Search
 
-Use the portal skills already in the repo (`.claude/skills/job-scraper` and `.agents/skills/*-search`). A hit is a company, a role, a URL, and a source. Skip a hit you cannot name.
+Use the portal skills already in the repo (`.agents/skills/job-scraper` and `.agents/skills/*-search`). A hit is a company, a role, a URL, and a source. Skip a hit you cannot name.
 
 Also work the boards and ATS hosts in `skill/job-hunt/references/sources.md` §2, §4 and §4b. Run at least one query per Tier-1 board per sweep. hiring.cafe and EURES must go through the browser agent, never curl.
 
@@ -49,4 +49,4 @@ New rows go in through `add_row` (MCP or `python3 mcp/tracker-server/server.py c
 
 ## Do not touch
 
-`.claude/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.
+`.agents/skills/job-application-assistant/01-candidate-profile.md`, `loop/outreach.csv`, `loop/queue.csv`, `scripts/apply_easy_apply.js`, and untracked CVs under `cv/`.

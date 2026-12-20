@@ -97,6 +97,8 @@ def main():
         ("Git Index Hygiene", test_git_hygiene),
     ]
     passed = sum(check(name, fn) for name, fn in checks)
+    print("Info: a Gmail MCP (list_messages/get_message or search_threads/get_thread) is optional, "
+          "not bundled; install it yourself to let apply-auditor find confirmation emails.")
     print(f"\nResult: {passed}/{len(checks)} checks passed.")
     if passed == len(checks):
         print("Framework is ready.")

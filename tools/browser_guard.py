@@ -441,9 +441,12 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.cmd == "acquire":
-        result = preflight(args.cdp_url)
-        if result["ok"]:
+        pre = preflight(args.cdp_url)
+        result = pre
+        if pre["ok"]:
             result = acquire_lease(args.root, args.holder, args.ttl)
+            if result.get("ok"):
+                result = {**result, "cdp_url": pre["cdp_url"]}  # callers attach to the validated endpoint
     elif args.cmd == "renew":
         result = renew_lease(args.root, args.token, args.ttl)
     elif args.cmd == "release":

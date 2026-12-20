@@ -118,5 +118,16 @@ class Lint(unittest.TestCase):
         self.assertFails("must start with a '# /<name>' title")
 
 
+class CiRequiresYaml(unittest.TestCase):
+    def test_missing_pyyaml_fails_in_ci_only(self):
+        from unittest import mock
+        with mock.patch.object(ls, "yaml", None), mock.patch("sys.argv", ["lint_skills", "--links", "off"]):
+            with mock.patch.dict("os.environ", {"CI": "true"}):
+                self.assertEqual(ls.main(), 1)
+            env = {k: v for k, v in __import__("os").environ.items() if k != "CI"}
+            with mock.patch.dict("os.environ", env, clear=True):
+                self.assertEqual(ls.main(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

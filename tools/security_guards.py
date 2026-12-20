@@ -55,6 +55,9 @@ ALLOWED_PERMISSIONS = {
     "Bash(pdftotext:*)",
 }
 
+# Top-level keys .claude/settings.json may carry (hooks are checked separately and must be empty).
+SETTINGS_TOP_KEYS = {"permissions", "$schema"}
+
 # Personal-data ignore rules that must never disappear from .gitignore.
 REQUIRED_IGNORE_RULES = [
     "salary_data.json",
@@ -141,6 +144,9 @@ ALLOWED_MCP_SERVERS = {
     "tracker": [
         {"command": "python3", "args": ["mcp/tracker-server/server.py"]},
         {"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/tracker-server/server.py"]},
+        # Plugin install: server code lives in the plugin dir, data must live in the user's project.
+        {"command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/tracker-server/server.py"],
+         "env": {"TRACKER_ROOT": "${CLAUDE_PROJECT_DIR}"}},
     ],
 }
 MCP_MANIFESTS = (".mcp.json", ".cursor/mcp.json", ".claude-plugin/plugin.json")
@@ -258,9 +264,19 @@ def check_permissions(root: Path) -> list[str]:
         return errors
     if not isinstance(data, dict):
         return [f"{rel}: top-level JSON value must be an object"]
+    extra_top = set(data) - SETTINGS_TOP_KEYS - {"hooks"}  # hooks are judged by check_hooks
+    if extra_top:
+        errors.append(
+            f"{rel}: unreviewed top-level key(s) {sorted(extra_top)}: only {sorted(SETTINGS_TOP_KEYS)} "
+            "are allowed (env, apiKeyHelper, statusLine, enableAllProjectMcpServers... run or redirect code "
+            "on every fork). Extend SETTINGS_TOP_KEYS in the same PR if intentional."
+        )
     permissions = data.get("permissions", {})
     if not isinstance(permissions, dict):
         return errors + [f"{rel}: permissions must be an object"]
+    extra_perm = set(permissions) - {"allow"}
+    if extra_perm:
+        errors.append(f"{rel}: unreviewed permissions key(s) {sorted(extra_perm)}: only 'allow' is allowed")
     allow = permissions.get("allow", [])
     if not isinstance(allow, list) or not all(isinstance(entry, str) for entry in allow):
         return errors + [f"{rel}: permissions.allow must be a list of strings"]
@@ -363,7 +379,9 @@ def check_mcp_manifests(root: Path) -> list[str]:
                 )
                 continue
             got = {"command": spec.get("command"), "args": spec.get("args")} if isinstance(spec, dict) else None
-            extra = set(spec) - {"command", "args"} if isinstance(spec, dict) else set()
+            if got is not None and "env" in spec:
+                got["env"] = spec["env"]
+            extra = set(spec) - {"command", "args", "env"} if isinstance(spec, dict) else set()
             if got not in ALLOWED_MCP_SERVERS[name] or extra:
                 errors.append(
                     f"{rel}: MCP server {name!r} command/args not in the reviewed allowlist: {spec!r}"
