@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -106,7 +107,10 @@ class Packaging(unittest.TestCase):
             doc = repo / ".agents/skills/job-application-assistant/01-candidate-profile.md"
             fx.write(repo, ".agents/skills/job-application-assistant/01-candidate-profile.md", "---\nframework_version: 1.0.0\n---\nold\n")
             git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
-            run = lambda *a: subprocess.run(a, cwd=repo, capture_output=True, text=True)
+            # Local-run semantics (diff vs HEAD): hide the host CI's own PR/push context.
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("GITHUB_ACTIONS", "GITHUB_BASE_REF", "CHECK_BASE_REF")}
+            run = lambda *a: subprocess.run(a, cwd=repo, capture_output=True, text=True, env=env)
             run("git", "init", "-q")
             run("git", "add", "-A")
             run(*git, "commit", "-qm", "init")

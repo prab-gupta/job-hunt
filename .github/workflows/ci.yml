@@ -51,6 +51,8 @@ jobs:
     needs: guards
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # verify_readiness runs check_framework_version, which needs the base commit
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -103,6 +105,8 @@ jobs:
       - name: Headless harness, 3 trials
         run: python3 tests/harness/run_trials.py --trials 3
       - name: Fresh-clone readiness
+        env:
+          CHECK_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 scripts/verify_readiness.py
 
   discover-clis:
