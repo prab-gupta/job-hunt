@@ -1003,5 +1003,114 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("delete", text)
 
 
+class LeanSearchRowsTests(unittest.TestCase):
+    """compact / keys_only search_rows: lean polling and one-call dedupe."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        seed(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_rows(self, rows: list[dict]) -> None:
+        server._write_root(self.root, rows)
+
+    def mixed_rows(self) -> list[dict]:
+        def row(**fields: str) -> dict:
+            base = server._blank_row()
+            base.update({"status": "needs_you", "blocker": "login", "source": "test"})
+            base.update(fields)
+            return base
+
+        return [
+            row(company="Acme", role="AI Engineer", url="https://example.com/jobs/1/?lang=en"),
+            row(company="Beta", role="Ops", url="HTTPS://Example.com/Jobs/2/?utm_source=x&gh_jid=9#top"),
+            row(company="  Gamma  Co ", role="Platform\tLead", url=""),
+            row(company="GAMMA CO", role="platform lead", url=""),
+            row(company="Delta", role="Data", url="https://jobs.example.org/d/3"),
+        ]
+
+    # Parity: the server key must equal the sweeper's dedupe key for every row.
+    # The sweeper formula is `url:<norm_url>` when the row has a url, else
+    # `cr:<collapse(company)>\n<collapse(role)>`, built from the shared sync_tracker helpers.
+    def sweeper_key(self, row: dict) -> str:
+        url = (row.get("url") or "").strip()
+        if url:
+            return "url:" + server.tracker.norm_url(url)
+        return "cr:" + server.tracker.collapse(row.get("company", "")) + "\n" + server.tracker.collapse(row.get("role", ""))
+
+    def test_parity_server_key_equals_sweeper_key_for_every_row(self) -> None:
+        rows = self.mixed_rows()
+        self.write_rows(rows)
+        keys = server.search_rows(self.root, keys_only=True)["keys"]
+        self.assertEqual(len(keys), len(rows))
+        for key, row in zip(keys, rows):
+            self.assertEqual(key, self.sweeper_key(row))
+            self.assertEqual(key, server.row_key(row))
+        # url and company+role fallback both covered, and the case/space variants collapse together
+        self.assertTrue(keys[0].startswith("url:"))
+        self.assertTrue(keys[1].startswith("url:"))
+        self.assertTrue(keys[2].startswith("cr:"))
+        self.assertEqual(keys[2], keys[3])
+
+    def test_default_output_unchanged(self) -> None:
+        result = server.search_rows(self.root, status="needs_you")
+        self.assertEqual(set(result), {"total", "offset", "rows"})
+        self.assertEqual(result["total"], 1)
+        row = result["rows"][0]
+        self.assertEqual(set(row), set(server.tracker.HEADER) | {"line", "claim_id"})
+        self.assertEqual(row["line"], 2)
+
+    def test_compact_has_exactly_six_keys(self) -> None:
+        self.write_rows(self.mixed_rows())
+        result = server.search_rows(self.root, compact=True, limit=2)
+        self.assertEqual(result["total"], 5)
+        self.assertEqual(len(result["rows"]), 2)
+        for item in result["rows"]:
+            self.assertEqual(set(item), {"claim_id", "company", "role", "url", "status", "blocker"})
+        self.assertEqual(result["rows"][0]["claim_id"], server._key_str(self.mixed_rows()[0]))
+
+    def test_keys_only_returns_every_matching_row_beyond_limit(self) -> None:
+        rows = []
+        for i in range(60):
+            row = server._blank_row()
+            row.update({"company": f"Co{i}", "role": f"Role{i}", "url": f"https://example.com/jobs/{i}",
+                        "status": "needs_you", "blocker": "login", "source": "test"})
+            rows.append(row)
+        self.write_rows(rows)
+        result = server.search_rows(self.root, keys_only=True, limit=5)
+        self.assertEqual(set(result), {"total", "keys"})
+        self.assertEqual(result["total"], 60)
+        self.assertEqual(len(result["keys"]), 60)
+        self.assertEqual(len(set(result["keys"])), 60)
+
+    def test_keys_only_respects_filters(self) -> None:
+        self.write_rows(self.mixed_rows())
+        result = server.search_rows(self.root, company="gamma", keys_only=True)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["keys"], [self.sweeper_key(self.mixed_rows()[2]), self.sweeper_key(self.mixed_rows()[3])])
+
+    def test_non_boolean_flags_are_tracker_errors(self) -> None:
+        for flag in ("compact", "keys_only"):
+            with self.subTest(flag=flag):
+                with self.assertRaises(server.TrackerError):
+                    server.search_rows(self.root, **{flag: "yes"})
+                with self.assertRaises(server.TrackerError):
+                    server._call_tool("search_rows", {flag: "yes"})
+
+    def test_secrets_guard_still_applies(self) -> None:
+        with self.assertRaises(server.TrackerError) as caught:
+            server._call_tool("search_rows", {"keys_only": True, "text": "password: hunter2"})
+        self.assertIn("refused", str(caught.exception))
+
+    def test_tool_schema_declares_boolean_flags(self) -> None:
+        schema = next(t for t in server.TOOLS if t["name"] == "search_rows")["inputSchema"]
+        self.assertEqual(schema["properties"]["compact"], {"type": "boolean"})
+        self.assertEqual(schema["properties"]["keys_only"], {"type": "boolean"})
+        self.assertFalse(schema["additionalProperties"])
+
+
 if __name__ == "__main__":
     unittest.main()
