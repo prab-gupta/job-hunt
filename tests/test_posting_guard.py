@@ -243,5 +243,46 @@ class Cli(unittest.TestCase):
             self.assertEqual(out["data"]["a"], "ok")
 
 
+class Compact(unittest.TestCase):
+    LONG = "<h1>Backend Engineer</h1>" + "".join(
+        f"<p>Paragraph {i}: build reliable Python services, review pull requests and mentor peers.</p>"
+        for i in range(60))
+
+    def run_cli(self, *args, stdin=""):
+        return subprocess.run([sys.executable, str(REPO / "tools/posting_guard.py"), *args],
+                              input=stdin, capture_output=True, text=True, timeout=30)
+
+    def test_default_json_unchanged(self):
+        out = json.loads(self.run_cli("sanitize", "-", "--json", stdin="<p>Job</p>").stdout)
+        self.assertIn("visible_text", out)
+        self.assertIn("framed", out)
+
+    def test_compact_drops_visible_text_only(self):
+        proc = self.run_cli("sanitize", "-", "--json", "--compact", stdin="<p>Job</p>")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertNotIn("visible_text", out)
+        for key in ("framed", "hidden_blocks", "suspicious"):
+            self.assertIn(key, out)
+        self.assertNotIn("fail_closed", out)
+
+    def test_compact_hidden_block_listed_but_not_framed(self):
+        stdin = f'<p>Job</p><p style="color:white">{INJECTION}</p>'
+        out = json.loads(self.run_cli("sanitize", "-", "--json", "--compact", stdin=stdin).stdout)
+        self.assertIn(INJECTION, hidden_text(out["hidden_blocks"]))
+        self.assertNotIn(INJECTION, out["framed"])
+
+    def test_compact_fail_closed_exit_3(self):
+        proc = self.run_cli("sanitize", "-", "--json", "--compact", stdin=FailClosed.ALL_HIDDEN)
+        self.assertEqual(proc.returncode, 3, proc.stderr)
+        self.assertIn("fail_closed", json.loads(proc.stdout))
+
+    def test_compact_under_55_percent_of_default(self):
+        default = self.run_cli("sanitize", "-", "--json", stdin=self.LONG)
+        compact = self.run_cli("sanitize", "-", "--json", "--compact", stdin=self.LONG)
+        self.assertEqual(compact.returncode, 0, compact.stderr)
+        self.assertLess(len(compact.stdout), 0.55 * len(default.stdout))
+
+
 if __name__ == "__main__":
     unittest.main()
