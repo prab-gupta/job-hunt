@@ -106,16 +106,21 @@ def test_auditor_accepts_genuine_confirmation_and_ignores_llm_spoof_tampering(
     fake_gmail.search_messages.return_value = [{"id": m["id"]} for m in emails]
     fake_gmail.read_message.side_effect = lambda mid: by_id[mid]
 
-    spoof = next(m for m in emails if m["fixture_kind"] == "spoof_domain")
+    lookalike = next(m for m in emails if m["fixture_kind"] == "spoof_domain")
+    predated = next(m for m in emails if m["fixture_kind"] == "spoof_predated")
     auditor_tracker = mcp_clients.TrackerMcpClient(root=tracker_root, allow_auditor=True)
 
+    # The look-alike domain is dropped by the pre-filter and never reaches the LLM; the
+    # same-domain mail sent before acceptance passes the pre-filter and is refused by the tracker.
+    spoof_llm = _FakeAuditorLLM(predated["id"])
     res_spoof = auditor.run_audit(
         tracker=auditor_tracker,
         gmail=fake_gmail,
-        llm=_FakeAuditorLLM(spoof["id"]),
+        llm=spoof_llm,
         candidate_email=synthetic_profile["candidate_email"],
         root=tracker_root,
     )
+    assert spoof_llm.seen_prompts and all(lookalike["id"] not in p for p in spoof_llm.seen_prompts)
     assert res_spoof["submitted"] == 0
     assert res_spoof["refused"] == 1
     row_after_spoof = auditor_tracker.call("search_rows", company="Northwind Robotics", limit=5)["rows"][0]
@@ -261,6 +266,40 @@ def test_auditor_paginates_no_confirm_rows_over_50(tmp_path: Path) -> None:
     assert res["pending"] == 65
 
 
+def test_auditor_prefilter_keeps_unrelated_mail_away_from_llm(tmp_path: Path) -> None:
+    from runner.nodes import auditor
+
+    row = {"company": "Acme Robotics", "role": "Platform Engineer", "url": "https://jobs.acme.example.com/9", "notes": "ATS accepted"}
+    mails = [
+        # Newsletter from an unrelated sender that merely names the company and role.
+        {"id": "n1", "threadId": "tn1", "from": "Jobs Digest <digest@substack.example.org>",
+         "subject": "Acme Robotics hiring this week", "snippet": "Platform Engineer roles listed"},
+        # Employer-looking sender, but the mail confirms a different role.
+        {"id": "o1", "threadId": "to1", "from": "Acme Robotics <no-reply@acme.example.com>",
+         "subject": "Acme Robotics: application received for Data Analyst", "snippet": "Thanks for applying to Data Analyst."},
+    ]
+    by_id = {m["id"]: m for m in mails}
+    updates: list[tuple[str, dict]] = []
+
+    class _Tracker:
+        def call(self, tool: str, **kwargs):
+            if tool == "search_rows":
+                return {"total": 1, "offset": 0, "rows": [row]}
+            updates.append((tool, kwargs))
+            return {"ok": True}
+
+    fake_gmail = mock.MagicMock()
+    fake_gmail.search_messages.return_value = [{"id": "n1"}, {"id": "o1"}]
+    fake_gmail.read_message.side_effect = lambda mid: by_id[mid]
+    llm = _FakeAuditorLLM("n1")
+
+    res = auditor.run_audit(tracker=_Tracker(), gmail=fake_gmail, llm=llm, candidate_email="avery@example.com", root=tmp_path)
+
+    assert llm.seen_prompts == []
+    assert res == {"checked": 1, "submitted": 0, "pending": 1, "refused": 0, "errors": 0}
+    assert updates == []
+
+
 def test_auditor_pending_on_none_or_unknown_and_isolates_errors(tmp_path: Path) -> None:
     from runner.mcp_clients import McpUnavailableError, TrackerToolError
     from runner.nodes import auditor
@@ -285,14 +324,18 @@ def test_auditor_pending_on_none_or_unknown_and_isolates_errors(tmp_path: Path) 
     def _search(query: str, limit: int = 10):
         if "ErrCo" in query:
             raise McpUnavailableError("gmail timeout")
-        return [{"id": "m1"}]
+        company = next(r["company"] for r in rows if f'"{r["company"]}"' in query)
+        return [{"id": f"m-{company.lower()}"}]
 
-    def _read(_mid: str):
+    def _read(mid: str):
+        company = mid.removeprefix("m-")
+        name = next(r["company"] for r in rows if r["company"].lower() == company)
+        slug = name.lower()
         return {
-            "id": "m1",
-            "threadId": "t1",
-            "from": "Co <no-reply@example.com>",
-            "subject": "App received",
+            "id": mid,
+            "threadId": f"t-{slug}",
+            "from": f"{name} Careers <no-reply@{slug}.example.com>",
+            "subject": f"{name}: application received for Eng",
             "received_at": "2026-10-02T12:00:00+00:00",
             "snippet": "Thanks for applying to Eng",
         }
@@ -303,7 +346,7 @@ def test_auditor_pending_on_none_or_unknown_and_isolates_errors(tmp_path: Path) 
 
     class _SeqLLM:
         def __init__(self):
-            self.picks = [None, "does-not-exist", "m1"]
+            self.picks = [None, "does-not-exist", "m-refuseco"]
             self.i = 0
 
         def with_structured_output(self, _schema):
