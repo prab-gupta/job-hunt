@@ -83,6 +83,7 @@ Scout the form: is there a CV upload? a cover-letter field (file or text)? unusu
 ### Step 5: Scan All Fields
 
 Read every field before filling anything (label, type, required, element ref). For Workday scroll top to bottom, scanning at each position, and re-scan each wizard page as you reach it.
+Snapshots are compacted to interactive controls, labels and alerts. Prefer targeted or compact reads; do not re-read the full tree on every scroll.
 
 ### Step 6: Build Answers
 
@@ -157,6 +158,7 @@ Unrecognized required fields: answer only from facts; otherwise park the row. Un
 
 **Workday**:
 - Interactive-element reads only return viewport-visible elements: scroll top to bottom and read at each position.
+- Use the compact snapshot for field and alert checks; read the full tree only when a control is missing from it.
 - Radio buttons are not returned by interactive reads; find them by text or click by coordinates.
 - Dropdowns are buttons that open popup panels: click, locate the option, click it. For hierarchical dropdowns ("How Did You Hear") search inside the popup.
 

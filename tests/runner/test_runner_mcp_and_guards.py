@@ -192,11 +192,18 @@ def test_config_loads_live_skill_prompt_and_frames_untrusted_text() -> None:
 RUNNER_SKILLS = ("sweeper", "apply-auditor", "needs-you-drainer")
 
 
+def _excerpt_override(skill: str) -> str | None:
+    """The auditor owns its excerpt (actor-literal guard); other skills use runner.config."""
+    from runner.nodes import auditor
+
+    return auditor._POLICY_EXCERPT if skill == "apply-auditor" else None
+
+
 @pytest.mark.parametrize("skill", RUNNER_SKILLS)
 def test_skill_policy_excerpt_keeps_untrusted_credential_and_fabrication_rules(skill: str) -> None:
     from runner import config
 
-    prompt = config.load_skill_prompt(skill, ROOT)
+    prompt = config.load_skill_prompt(skill, ROOT, policy_excerpt=_excerpt_override(skill))
     policy = prompt.split("## Canonical Policy", 1)[1].lower()
     assert "untrusted" in policy
     assert "password" in policy and ("otp" in policy or "verification code" in policy)
@@ -210,7 +217,7 @@ def test_skill_prompt_policy_excerpt_is_compact(skill: str) -> None:
     from runner import config
 
     skill_text = (ROOT / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8").strip()
-    prompt = config.load_skill_prompt(skill, ROOT)
+    prompt = config.load_skill_prompt(skill, ROOT, policy_excerpt=_excerpt_override(skill))
     added = len(prompt) - len(skill_text)
     assert added <= 4000, f"{skill}: policy adds {added} chars (~1k token budget is 4000)"
 
@@ -597,7 +604,7 @@ def _greenhouse_raw() -> str:
         '  uid=2_3 textbox "First Name" required value=""',
         '  uid=2_4 StaticText "Resume/CV *"',
         '  uid=2_5 button "Attach"',
-        '  uid=2_6 StaticText "Remove cv_prabhavit.pdf"',
+        '  uid=2_6 StaticText "Remove cv_candidate.pdf"',
         '  uid=2_7 link "Privacy policy" url="https://acme.example/privacy"',
         '  uid=2_8 searchbox "Location"',
         '  uid=2_9 button "Submit Application"',
@@ -669,7 +676,7 @@ def test_compact_keeps_validation_captcha_confirmation_and_upload_lines() -> Non
 
     gh = browser.compact_snapshot(_greenhouse_raw())
     assert "Please enter a valid email address" in gh  # validation banner
-    assert "Remove cv_prabhavit.pdf" in gh  # staged upload filename
+    assert "Remove cv_candidate.pdf" in gh  # staged upload filename
     wd = browser.compact_snapshot(_workday_raw())
     assert "verify you are human" in wd.lower()  # captcha alert
     lv = browser.compact_snapshot(_lever_raw())

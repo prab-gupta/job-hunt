@@ -165,6 +165,17 @@ files are written tmp + fsync + rename.
 running. Without an MCP client: `python3 mcp/tracker-server/server.py call <tool> '<json>'`
 (exit 0 ok, 1 refused, 2 bad arguments).
 
+### Token-lean modes (opt-in)
+
+Defaults are unchanged; agents and the runner opt in:
+
+- `tracker search_rows`: `compact=true` (six columns, no notes) and `keys_only=true` (dedupe keys for all matches in one call). The sweeper uses `keys_only`; agents claim work with `next_needs_you` and never load `docs/needs-you.md` (a generated human view).
+- `tools/posting_guard.py sanitize --json --compact`: omits `visible_text`; `framed` carries the sanitized posting once.
+- `freehire-search --no-description` for discovery passes.
+- Runner browser snapshots are compacted to interactive controls plus alerts, captcha, upload and acceptance lines (`runner/nodes/browser.py: compact_snapshot`); the upload-filename check reads the full tree.
+- Runner skill prompts carry a short must-keep policy excerpt instead of `AGENT-INSTRUCTIONS.md` sections 2-5; the auditor drops mail the tracker would refuse before any LLM call.
+- `/apply` runs the reviewer subagent only on request or at fit 75+; `doc_gate` stays mandatory.
+
 ## 5. Receipt contracts
 
 Full field tables: `mcp/tracker-server/README.md`. Summary:
