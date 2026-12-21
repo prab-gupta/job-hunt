@@ -36,16 +36,33 @@ class _FakeStructuredLLM:
 
 
 class _PaginatedFakeTracker:
-    def __init__(self, rows: list[dict], *, page_size: int = 50, echo_offset: bool = True) -> None:
+    def __init__(
+        self,
+        rows: list[dict],
+        *,
+        page_size: int = 50,
+        echo_offset: bool = True,
+        supports_keys_only: bool = True,
+    ) -> None:
         self.rows = list(rows)
         self.page_size = page_size
         self.echo_offset = echo_offset
+        self.supports_keys_only = supports_keys_only
         self.search_calls: list[dict] = []
         self.added: list[dict] = []
 
     def call(self, tool: str, **kwargs):
         if tool == "search_rows":
             self.search_calls.append(dict(kwargs))
+            if kwargs.get("keys_only"):
+                if not self.supports_keys_only:
+                    # an older server rejects the unknown argument (additionalProperties False)
+                    from runner.mcp_clients import TrackerToolError
+
+                    raise TrackerToolError("search_rows: unexpected argument keys_only")
+                from runner.nodes import sweeper
+
+                return {"total": len(self.rows), "keys": [sweeper._row_key(r) for r in self.rows]}
             limit = min(int(kwargs.get("limit") or 20), self.page_size)
             offset = int(kwargs.get("offset") or 0)
             res = {"total": len(self.rows), "rows": self.rows[offset : offset + limit]}
@@ -275,12 +292,72 @@ def test_sweeper_paginates_search_rows_over_50(tmp_path: Path, synthetic_profile
         profile_path=prof_path,
         root=tmp_path,
     )
-    assert len(fake_tracker.search_calls) == 3
-    assert fake_tracker.search_calls[1]["offset"] == 50
-    assert fake_tracker.search_calls[2]["offset"] == 100
+    # one keys_only call builds seen_keys for all 120 rows (no offset pagination)
+    dedupe_calls = [c for c in fake_tracker.search_calls if c.get("keys_only")]
+    assert len(dedupe_calls) == 1
+    assert len(fake_tracker.search_calls) <= 2
     assert summary["duplicates"] == 1
     assert summary["added_needs_you"] == 1
     assert fetcher.call_count == 1
+
+
+def test_sweeper_falls_back_to_pagination_on_server_without_keys_only(tmp_path: Path, synthetic_profile: dict) -> None:
+    from runner.nodes import sweeper
+
+    prof_path = tmp_path / "config/profile.json"
+    prof_path.parent.mkdir(parents=True)
+    prof_path.write_text(json.dumps(synthetic_profile), encoding="utf-8")
+
+    existing = [
+        {"company": f"Co{i}", "role": "Engineer", "url": f"https://jobs.example.com/job-{i}"}
+        for i in range(120)
+    ]
+    fake_tracker = _PaginatedFakeTracker(existing, page_size=50, echo_offset=True, supports_keys_only=False)
+    fetcher = mock.MagicMock(return_value="<p>Valid posting with Python and Playwright requirements for 2 years experience.</p>")
+
+    summary = sweeper.run_sweep(
+        tracker=fake_tracker,
+        llm=_FakeStructuredLLM({}),
+        hits=[
+            {"company": "Co110", "role": "Engineer", "url": "https://jobs.example.com/job-110?ref=xyz", "source": "test"},
+            {"company": "FreshCo", "role": "Engineer", "url": "https://jobs.example.com/job-999", "source": "test", "location": "Remote"},
+        ],
+        fetcher=fetcher,
+        profile_path=prof_path,
+        root=tmp_path,
+    )
+    assert [c.get("offset") for c in fake_tracker.search_calls if "offset" in c] == [50, 100]
+    assert summary["duplicates"] == 1
+    assert summary["added_needs_you"] == 1
+
+
+def test_server_keys_only_matches_sweeper_row_key_on_real_tracker(tracker_root: Path) -> None:
+    import sync_tracker
+    from runner import mcp_clients
+    from runner.nodes import sweeper
+
+    def row(**fields: str) -> dict:
+        base = {column: "" for column in sync_tracker.HEADER}
+        base.update({"status": "needs_you", "blocker": "login", "source": "test", "date_added": "2026-10-02"})
+        base.update(fields)
+        return base
+
+    sync_tracker.write_csv(
+        tracker_root / "applications.csv",
+        [
+            row(company="Acme", role="AI Engineer", url="https://example.com/jobs/1/?utm_source=x&gh_jid=7#top"),
+            row(company="  Gamma  Co ", role="Platform\tLead", url=""),
+            row(company="GAMMA CO", role="platform lead", url=""),
+            row(company="Delta", role="Data", url="HTTPS://Jobs.Example.org/d/3/?lang=en"),
+        ],
+    )
+    tracker = mcp_clients.TrackerMcpClient(root=tracker_root)
+    rows = tracker.call("search_rows", limit=50)["rows"]
+    total = tracker.call("search_rows", limit=50)["total"]
+    assert total == len(rows) == 4
+    res = tracker.call("search_rows", keys_only=True)
+    assert res["total"] == total
+    assert res["keys"] == [sweeper._row_key(r) for r in rows]
 
 
 def test_sweeper_login_required_reject_urlless_dupe_and_spa_empty_posting(

@@ -145,6 +145,12 @@ def _key_str(row: dict) -> str:
     return kind + "\n" + value
 
 
+def row_key(row: dict) -> str:
+    """Sweeper dedupe key: `url:<norm url>`, else `cr:<company>\n<role>`. Same source as dedupe_key."""
+    kind, value = tracker.dedupe_key(row)
+    return f"{kind}:{value}"
+
+
 def _sha256(path: Path) -> str:
     return tracker.sha256(path)
 
@@ -274,11 +280,15 @@ def search_rows(
     text: str = "",
     limit: int = 20,
     offset: int = 0,
+    compact: bool = False,
+    keys_only: bool = False,
 ) -> dict:
     root = root or repo_root()
     _reject_secrets({"status": status, "blocker": blocker, "company": company, "text": text})
     if status and status not in tracker.ALLOWED:
         raise TrackerError(f"status {status!r} is not allowed")
+    if not isinstance(compact, bool) or not isinstance(keys_only, bool):
+        raise TrackerError("compact and keys_only must be true or false")
     limit = max(1, min(int(limit or 20), 50))
     if isinstance(offset, bool):
         raise TrackerError("offset must be a non-negative integer")
@@ -309,7 +319,19 @@ def search_rows(
         item["line"] = index
         item["claim_id"] = _key_str(row)
         matched.append(item)
-    return {"total": len(matched), "offset": offset_int, "rows": matched[offset_int : offset_int + limit]}
+    if keys_only:
+        return {"total": len(matched), "keys": [row_key(item) for item in matched]}
+    page = matched[offset_int : offset_int + limit]
+    if compact:
+        lean = [
+            {
+                "claim_id": item["claim_id"],
+                **{column: item.get(column) or "" for column in ("company", "role", "url", "status", "blocker")},
+            }
+            for item in page
+        ]
+        return {"total": len(matched), "offset": offset_int, "rows": lean}
+    return {"total": len(matched), "offset": offset_int, "rows": page}
 
 
 def _load_claims_doc(root: Path) -> dict:
@@ -874,7 +896,9 @@ TOOLS = [
         "name": "search_rows",
         "description": (
             "Filter tracker rows by status, blocker type, company, or text. "
-            "Returns total, offset, and up to limit (max 50) rows, each including line and claim_id (`kind\\nvalue`)."
+            "Returns total, offset, and up to limit (max 50) rows, each including line and claim_id (`kind\\nvalue`). "
+            "compact=true returns only claim_id, company, role, url, status, blocker. "
+            "keys_only=true returns {total, keys} for ALL matching rows (limit and offset ignored); keys are dedupe keys."
         ),
         "inputSchema": {
             "type": "object",
@@ -885,6 +909,8 @@ TOOLS = [
                 "text": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                 "offset": {"type": "integer", "minimum": 0},
+                "compact": {"type": "boolean"},
+                "keys_only": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
@@ -1058,6 +1084,8 @@ def _call_tool(name: str, arguments: dict) -> dict:
             text=arguments.get("text", ""),
             limit=int(arguments.get("limit", 20)),
             offset=arguments.get("offset", 0),
+            compact=arguments.get("compact", False),
+            keys_only=arguments.get("keys_only", False),
         )
     if name == "next_needs_you":
         return next_needs_you(

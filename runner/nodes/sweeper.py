@@ -108,6 +108,21 @@ def _fetch_all_rows(tracker: TrackerMcpClient, *, page_size: int = 50, **filters
     return rows
 
 
+def _existing_dedupe_keys(tracker: TrackerMcpClient) -> set[str]:
+    """Keys of every tracker row in one `search_rows(keys_only=True)` call.
+
+    Older servers reject the flag or return no `keys`; fall back to full pagination for them.
+    """
+    try:
+        res = tracker.call("search_rows", keys_only=True)
+    except TrackerToolError:
+        res = {}
+    keys = res.get("keys")
+    if isinstance(keys, list):
+        return {str(key) for key in keys}
+    return {_row_key(row) for row in _fetch_all_rows(tracker, page_size=50)}
+
+
 def enabled_portals(root: Path = ROOT) -> list[dict[str, Any]]:
     """Return enabled `*-search` portal CLIs under `.agents/skills/`."""
     skills_dir = Path(root) / ".agents/skills"
@@ -370,8 +385,7 @@ def run_sweep(
     skill_prompt = config.load_skill_prompt("sweeper", skills_root)
     prof_brief = _profile_brief(prof_path)
 
-    existing_rows = _fetch_all_rows(tracker, page_size=50)
-    seen_keys = {_row_key(r) for r in existing_rows}
+    seen_keys = _existing_dedupe_keys(tracker)
 
     summary = {"checked": 0, "duplicates": 0, "added_needs_you": 0, "skipped": 0, "errors": 0}
     if hits is None:
