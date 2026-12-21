@@ -658,7 +658,7 @@ def build_drainer_graph(
                             "outcome": "pause",
                         }
 
-                    dom_snap = session.snapshot_framed()
+                    dom_snap = session.snapshot_framed(compact=False)  # filename check needs the full tree
                     missing_files = [fname for _fpath, fname in staged_items if fname not in dom_snap]
                     if missing_files:
                         paused = True
