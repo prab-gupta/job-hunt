@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from runner import config, guards
 from runner.env import ROOT, RunnerEnvConfig
-from runner.mcp_clients import ChromeDevtoolsMcpClient, GmailMcpClient
+from runner.mcp_clients import ChromeDevtoolsMcpClient, GmailMcpClient, McpUnavailableError
 from runner.nodes import auditor
 
 PASSWORD_SENTINEL = "<<JOBS_ACCOUNT_PASSWORD>>"
@@ -135,6 +135,37 @@ def _verify_otp_sender(sender: str, company: str) -> bool:
     token = _company_token(company)
     labels = [_squash(label) for label in domain.split(".")[:-1]]
     return bool((token and token in labels) or _domain_in(domain, _ATS_DOMAINS))
+
+
+_PAGE_LINE_RE = re.compile(r"^\s*(\d+):\s*(.*)$")
+
+
+def _extract_page_id(result: Any, posting_url: str = "") -> int | None:
+    """Pick the tab id from a `list_pages` reply: the selected tab, else the posting URL's tab, else the first."""
+    pages: list[tuple[int, str, bool]] = []
+    if isinstance(result, dict) and isinstance(result.get("pages"), list):
+        for page in result["pages"]:
+            if isinstance(page, dict):
+                pid = page.get("pageId", page.get("id"))
+                if isinstance(pid, int) and not isinstance(pid, bool):
+                    pages.append((pid, str(page.get("url") or ""), bool(page.get("selected") or page.get("isSelected"))))
+    else:
+        text = result.get("text") if isinstance(result, dict) else str(result)
+        for line in str(text or "").splitlines():
+            m = _PAGE_LINE_RE.match(line)
+            if m:
+                url = _URL_RE.search(m.group(2))
+                pages.append((int(m.group(1)), url.group(0) if url else "", "[selected]" in line.lower()))
+    if not pages:
+        return None
+    for pid, _url, selected in pages:
+        if selected:
+            return pid
+    target = posting_url.split("#", 1)[0]
+    for pid, url, _sel in pages:
+        if target and url.split("#", 1)[0] == target:
+            return pid
+    return pages[0][0]
 
 
 def _extract_selected_page_url(result: Any) -> str:
@@ -267,6 +298,10 @@ def compact_snapshot(raw: str) -> str:
 class ConstrainedBrowserSession:
     """Wraps `chrome-devtools` MCP calls to prevent local file reads, un-staged uploads, and premature submits."""
 
+    # Newer chrome-devtools-mcp servers require `pageId` on page-scoped tools; learned from the first rejection.
+    _needs_page_id = False
+    _page_id: int | None = None
+
     def __init__(
         self,
         *,
@@ -295,7 +330,37 @@ class ConstrainedBrowserSession:
             resolved = Path(raw_path).resolve()
             if not resolved.is_relative_to(self._uploads_dir) or not resolved.is_file():
                 raise PermissionError(f"upload_file path must be a staged file under {self._uploads_dir}: {raw_path!r}")
-        return self.cdp.call_tool(tool_name, args)
+        result = self._cdp_call(tool_name, args)
+        if tool_name == "navigate_page":
+            self._page_id = None  # the tab list may have changed; re-resolve on next use
+        return result
+
+    def _resolve_page_id(self) -> int:
+        if self._page_id is None:
+            self._page_id = _extract_page_id(self.cdp.call_tool("list_pages", {}), self.posting_url)
+        if self._page_id is None:
+            raise McpUnavailableError("chrome-devtools list_pages returned no pages to target")
+        return self._page_id
+
+    def _with_page_id(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        out = {**args, "pageId": self._resolve_page_id()}
+        if tool_name == "upload_file" and "filePath" in out and "filePaths" not in out:
+            out["filePaths"] = [out.pop("filePath")]
+        return out
+
+    def _cdp_call(self, tool_name: str, args: dict[str, Any]) -> Any:
+        """Call the MCP tool; adapt to servers that require `pageId` (learned from the first rejection)."""
+        if tool_name in ("list_pages", "new_page") or "pageId" in args:
+            return self.cdp.call_tool(tool_name, args)
+        if self._needs_page_id:
+            return self.cdp.call_tool(tool_name, self._with_page_id(tool_name, args))
+        try:
+            return self.cdp.call_tool(tool_name, args)
+        except McpUnavailableError as exc:
+            if "pageId" not in str(exc):
+                raise
+            self._needs_page_id = True
+            return self.cdp.call_tool(tool_name, self._with_page_id(tool_name, args))
 
     def snapshot_framed(self, compact: bool = True) -> str:
         raw = snapshot_text(self.call_safe("take_snapshot", {}))
@@ -340,7 +405,7 @@ class ConstrainedBrowserSession:
             receipt_ids=receipt_ids,
             cover_letter_required=cover_letter_required,
         )
-        return self.cdp.call_tool("click", {"uid": submit_uid})
+        return self._cdp_call("click", {"uid": submit_uid})
 
 
 def fetch_otp_from_gmail(gmail: GmailMcpClient | Any, *, company: str, candidate_email: str) -> str:
