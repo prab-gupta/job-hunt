@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATHS = (".mcp.json", ".cursor/mcp.json", ".claude-plugin/plugin.json")
@@ -124,9 +125,13 @@ def _backup_user_file(src: Path, home: Path) -> Path:
 
 
 def _merge_codex_toml(codex_cfg: Path, spec: dict, home: Path, apply: bool) -> tuple[bool, str]:
-    if codex_cfg.is_file():
+    try:
+        existing = codex_cfg.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
         try:
-            data = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
+            data = tomllib.loads(existing)
         except tomllib.TOMLDecodeError as exc:
             return False, f"Codex config {codex_cfg} invalid TOML: {exc}"
         if "tracker" in data.get("mcp_servers", {}):
@@ -134,11 +139,8 @@ def _merge_codex_toml(codex_cfg: Path, spec: dict, home: Path, apply: bool) -> t
     if not apply:
         return False, f"Codex tracker MCP missing from {codex_cfg} (re-run with --apply-mcp)"
     codex_cfg.parent.mkdir(parents=True, exist_ok=True)
-    if codex_cfg.is_file():
+    if existing is not None:
         _backup_user_file(codex_cfg, home)
-        existing = codex_cfg.read_text(encoding="utf-8")
-    else:
-        existing = ""
     block = (
         "\n[mcp_servers.tracker]\n"
         f'command = {json.dumps(spec["command"])}\n'
@@ -146,24 +148,29 @@ def _merge_codex_toml(codex_cfg: Path, spec: dict, home: Path, apply: bool) -> t
         "\n[mcp_servers.tracker.env]\n"
         f'TRACKER_ROOT = {json.dumps(spec["env"]["TRACKER_ROOT"])}\n'
     )
-    prefix = "" if not existing or existing.endswith("\n") else "\n"
-    codex_cfg.write_text(existing + prefix + block.lstrip("\n"), encoding="utf-8")
+    existing_text = existing or ""
+    prefix = "" if not existing_text or existing_text.endswith("\n") else "\n"
+    codex_cfg.write_text(existing_text + prefix + block.lstrip("\n"), encoding="utf-8")
     return True, f"Merged tracker MCP into {codex_cfg}"
 
 
 def _merge_antigravity_json(ag_cfg: Path, spec: dict, home: Path, apply: bool) -> tuple[bool, str]:
     data: dict = {}
-    if ag_cfg.is_file():
+    try:
+        raw_text = ag_cfg.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raw_text = None
+    if raw_text is not None:
         try:
-            data = json.loads(ag_cfg.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
             return False, f"Antigravity config {ag_cfg} invalid JSON: {exc}"
         if "tracker" in data.get("mcpServers", {}):
             return True, f"Antigravity tracker MCP already present in {ag_cfg}"
     if not apply:
         return False, f"Antigravity tracker MCP missing from {ag_cfg} (re-run with --apply-mcp)"
     ag_cfg.parent.mkdir(parents=True, exist_ok=True)
-    if ag_cfg.is_file():
+    if raw_text is not None:
         _backup_user_file(ag_cfg, home)
     servers = data.setdefault("mcpServers", {})
     servers["tracker"] = spec
@@ -171,25 +178,34 @@ def _merge_antigravity_json(ag_cfg: Path, spec: dict, home: Path, apply: bool) -
     return True, f"Merged tracker MCP into {ag_cfg}"
 
 
+def iter_harness_mcp_servers(root: Path, home: Path) -> Iterator[tuple[Path, str, dict[str, Any]]]:
+    """Yield `(config_path, server_name, server_spec)` pairs across JSON and Codex harness configs."""
+    sources: list[tuple[Path, Any, str]] = [
+        (home / ".gemini/antigravity/mcp_config.json", json.loads, "mcpServers"),
+        (root / ".cursor/mcp.json", json.loads, "mcpServers"),
+        (root / ".mcp.json", json.loads, "mcpServers"),
+        (home / ".codex/config.toml", tomllib.loads, "mcp_servers"),
+    ]
+    for cfg_path, loader, key in sources:
+        try:
+            raw = cfg_path.read_text(encoding="utf-8")
+            parsed = loader(raw)
+        except (OSError, json.JSONDecodeError, tomllib.TOMLDecodeError):
+            continue
+        servers = parsed.get(key) if isinstance(parsed, dict) else None
+        if not isinstance(servers, dict):
+            continue
+        for name, spec in servers.items():
+            if isinstance(spec, dict):
+                yield cfg_path, str(name), spec
+
+
 def _detect_gmail_mcp(root: Path, home: Path, env_map: dict[str, str]) -> tuple[bool, str]:
     if env_map.get("GMAIL_MCP_CMD") or os.environ.get("GMAIL_MCP_CMD"):
         return True, "Gmail MCP configured via GMAIL_MCP_CMD"
-    for json_path in (home / ".gemini/antigravity/mcp_config.json", root / ".cursor/mcp.json", root / ".mcp.json"):
-        if json_path.is_file():
-            try:
-                servers = json.loads(json_path.read_text(encoding="utf-8")).get("mcpServers", {})
-                if any("gmail" in name.lower() for name in servers):
-                    return True, f"Gmail MCP detected in {json_path}"
-            except (OSError, json.JSONDecodeError):
-                pass
-    codex_cfg = home / ".codex/config.toml"
-    if codex_cfg.is_file():
-        try:
-            servers = tomllib.loads(codex_cfg.read_text(encoding="utf-8")).get("mcp_servers", {})
-            if any("gmail" in name.lower() for name in servers):
-                return True, f"Gmail MCP detected in {codex_cfg}"
-        except (OSError, tomllib.TOMLDecodeError):
-            pass
+    for cfg_path, name, _spec in iter_harness_mcp_servers(root, home):
+        if "gmail" in name.lower():
+            return True, f"Gmail MCP detected in {cfg_path}"
     return False, "No Gmail MCP server configured (set GMAIL_MCP_CMD or install one in your harness MCP config)"
 
 
@@ -240,8 +256,8 @@ def run_doctor(
     init_notes = _init_deterministic_files(root)
     env_map = _read_dotenv_map(root / ".env")
 
-    has_js = bool(_which("bun") or _which("node"))
-    checks.append(("bun or node", has_js, _which("bun") or _which("node") or "Install bun (brew install oven-sh/bun/bun) or node"))
+    js_bin = _which("bun") or _which("node")
+    checks.append(("bun or node", bool(js_bin), js_bin or "Install bun (brew install oven-sh/bun/bun) or node"))
     for binary, hint in (
         ("tectonic", "brew install tectonic"),
         ("xelatex", "brew install --cask mactex-no-gui"),

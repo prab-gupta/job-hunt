@@ -76,9 +76,7 @@ def _select_confirmation_id(llm: Any, *, skill_prompt: str, row: dict[str, Any],
         f"Target row: company={row.get('company')}, role={row.get('role')}, url={row.get('url')}\n\n"
         + "\n".join(framed_items)
     )
-    runner = llm.with_structured_output(AuditorPick) if hasattr(llm, "with_structured_output") else llm
-    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}])
-    data = res.model_dump() if isinstance(res, BaseModel) else (res if isinstance(res, dict) else json.loads(getattr(res, "content", str(res))))
+    data = config.invoke_structured(llm, AuditorPick, system_msg, user_msg)
     pick = data.get("selected_message_id")
     return str(pick) if pick else None
 
@@ -99,6 +97,7 @@ def run_audit(
     rows = tracker.call("search_rows", status="needs_you", blocker="no_confirm", limit=500).get("rows", [])
 
     summary = {"checked": 0, "submitted": 0, "pending": 0, "refused": 0}
+    msg_cache: dict[str, dict[str, Any]] = {}
     for row in rows:
         summary["checked"] += 1
         company = str(row.get("company") or "")
@@ -110,7 +109,9 @@ def run_audit(
         for item in hits:
             mid = str(item.get("id") or "")
             if mid:
-                raw_by_id[mid] = gmail_client.read_message(mid)
+                if mid not in msg_cache:
+                    msg_cache[mid] = gmail_client.read_message(mid)
+                raw_by_id[mid] = msg_cache[mid]
 
         selected_id = _select_confirmation_id(llm, skill_prompt=skill_prompt, row=row, messages=list(raw_by_id.values()))
         if not selected_id or selected_id not in raw_by_id:

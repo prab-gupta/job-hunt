@@ -9,7 +9,6 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Explicit non-secret environment allowlist inherited by TeX, portal CLIs, and MCP children.
 SAFE_ENV_KEYS = (
     "PATH",
     "HOME",

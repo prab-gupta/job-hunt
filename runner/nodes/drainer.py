@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypedDict
@@ -38,12 +37,10 @@ class DrainerState(TypedDict, total=False):
     agent_name: str
     claim_id: str
     row: dict[str, Any]
-    posting_text: str
     tailoring: dict[str, Any]
     cv_result: dict[str, Any]
     cover_result: dict[str, Any]
     cover_letter_required: bool
-    needs_otp: bool
     fields: list[dict[str, Any]]
     answer_bank: dict[str, str]
     submit_uid: str
@@ -58,24 +55,11 @@ class DrainerState(TypedDict, total=False):
 
 
 def _default_fetch_url(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; JobSearchRunner/1.0)"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    return config.fetch_url(url)
 
 
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "", text)[:40] or "role"
-
-
-def _escape_tex(text: str) -> str:
-    return (
-        text.replace("\\", "\\textbackslash{}")
-        .replace("&", "\\&")
-        .replace("%", "\\%")
-        .replace("$", "\\$")
-        .replace("#", "\\#")
-        .replace("_", "\\_")
-    )
 
 
 def _write_cover_tex(root: Path, profile: dict[str, Any], company: str, role: str, body: str) -> Path:
@@ -86,10 +70,10 @@ def _write_cover_tex(root: Path, profile: dict[str, Any], company: str, role: st
     if cls_src.is_file() and not cls_dst.exists():
         cls_dst.write_text(cls_src.read_text(encoding="utf-8"), encoding="utf-8")
     cand = profile.get("candidate") or {}
-    name = _escape_tex(str(cand.get("name") or "Candidate"))
-    safe_co = _escape_tex(company)
-    safe_role = _escape_tex(role)
-    safe_body = _escape_tex(body or f"Application for {role} at {company}.")
+    name = doc_gate.escape_latex(str(cand.get("name") or "Candidate"))
+    safe_co = doc_gate.escape_latex(company)
+    safe_role = doc_gate.escape_latex(role)
+    safe_body = doc_gate.escape_latex(body or f"Application for {role} at {company}.")
     tex = (
         "\\documentclass{cover}\n"
         "\\begin{document}\n"
@@ -170,9 +154,7 @@ def _generate_tailoring(llm: Any, *, skill_prompt: str, profile: dict[str, Any],
         f"Profile skills & experience:\n{json.dumps({'skills': profile.get('technical_skills_groups'), 'experience': profile.get('experience')}, ensure_ascii=False)}\n\n"
         f"Target row: company={row.get('company')}, role={row.get('role')}, url={row.get('url')}\n\n{framed_posting}"
     )
-    runner = llm.with_structured_output(TailoringOutput) if hasattr(llm, "with_structured_output") else llm
-    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}])
-    data = res.model_dump() if isinstance(res, BaseModel) else (res if isinstance(res, dict) else json.loads(getattr(res, "content", str(res))))
+    data = config.invoke_structured(llm, TailoringOutput, system_msg, user_msg)
     return {
         "company": str(row.get("company") or ""),
         "role": str(row.get("role") or ""),
@@ -243,7 +225,6 @@ def build_drainer_graph(
         return {
             "claim_id": claim_id,
             "row": row,
-            "posting_text": sanitized.get("visible_text", ""),
             "tailoring": tailoring,
             "cv_result": cv_res,
             "captcha_state": "none",
@@ -251,8 +232,6 @@ def build_drainer_graph(
         }
 
     def inspect_browser(state: DrainerState) -> dict[str, Any]:
-        if state.get("outcome") in {"empty", "skipped", "pause"}:
-            return {}
         row = state["row"]
         url = str(row.get("url") or "")
         with browser.acquire_browser_slot(holder=state["agent_name"], cdp_url=effective_cdp_url, root=root):
@@ -337,9 +316,11 @@ def build_drainer_graph(
         payload = state.get("pause_payload") or {
             "thread_id": state["thread_id"],
             "claim_id": state["claim_id"],
+            "company": row.get("company"),
+            "role": row.get("role"),
+            "url": row.get("url", ""),
             "blocker": blocker,
             "reason": reason,
-            "url": row.get("url", ""),
         }
         return {"pause_payload": payload}
 

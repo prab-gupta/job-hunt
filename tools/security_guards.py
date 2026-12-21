@@ -115,7 +115,6 @@ REQUIRED_IGNORE_RULES = [
     # from commands, not a skill, so a plain rooted rule is correct here -
     # unlike the **/-prefixed job_scraper/upskill rules above.
     "company_research/*.json",
-    # Local DeepEval cache and traces.
     ".deepeval/",
 ]
 

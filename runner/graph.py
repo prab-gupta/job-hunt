@@ -47,10 +47,8 @@ def open_checkpointer(db_path: Path) -> Iterator[SqliteSaver]:
     """Open `SqliteSaver` at `db_path`, ensuring parent exists and file permissions are `0o600`."""
     db_path = Path(db_path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    if not db_path.exists():
-        fd = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
-    os.chmod(db_path, 0o600)
+    fd = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(fd)
     with SqliteSaver.from_conn_string(str(db_path)) as saver:
         os.chmod(db_path, 0o600)
         yield saver
@@ -67,11 +65,17 @@ def run_pass(
     root = Path(root).resolve()
     disable_langsmith_tracing()
     env_cfg = load_env_config(root)
-    selected_stages = stages or ["sweep", "drain", "audit"]
+    selected_stages = stages or list(coordinator.DEFAULT_STAGES)
     checkpoint_db = db_path or (root / "loop/runner_checkpoints.sqlite")
 
     tracker = TrackerMcpClient(root=root)
     auditor_tracker = TrackerMcpClient(root=root, allow_auditor=True)
+    gmail_cache: list[GmailMcpClient] = []
+
+    def _get_gmail() -> GmailMcpClient:
+        if not gmail_cache:
+            gmail_cache.append(GmailMcpClient.from_env(root=root, home=home, env_cfg=env_cfg))
+        return gmail_cache[0]
 
     def _sweep() -> dict[str, Any]:
         llm = config.build_chat_model("sweeper", env_cfg)
@@ -79,7 +83,6 @@ def run_pass(
 
     def _drain() -> dict[str, Any]:
         cdp = ChromeDevtoolsMcpClient.from_env(root=root, home=home, env_cfg=env_cfg)
-        gmail = GmailMcpClient.from_env(root=root, home=home, env_cfg=env_cfg)
         llm = config.build_chat_model("drainer", env_cfg)
         pauses: list[dict[str, Any]] = []
         completed: list[str] = []
@@ -89,7 +92,7 @@ def run_pass(
             d_graph = drainer.build_drainer_graph(
                 tracker=tracker,
                 cdp=cdp,
-                gmail=gmail,
+                gmail=_get_gmail(),
                 llm=llm,
                 env_cfg=env_cfg,
                 root=root,
@@ -123,11 +126,10 @@ def run_pass(
         return {"processed": processed, "completed": completed, "pauses": pauses}
 
     def _audit() -> dict[str, Any]:
-        gmail = GmailMcpClient.from_env(root=root, home=home, env_cfg=env_cfg)
         llm = config.build_chat_model("auditor", env_cfg)
         return auditor.run_audit(
             tracker=auditor_tracker,
-            gmail=gmail,
+            gmail=_get_gmail(),
             llm=llm,
             candidate_email=env_cfg.get("CANDIDATE_EMAIL"),
             root=root,

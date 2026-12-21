@@ -7,7 +7,6 @@ import json
 import shlex
 import sys
 import time
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +14,7 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from runner.bootstrap import iter_harness_mcp_servers
 from runner.env import ROOT, RunnerEnvConfig, load_env_config, scrubbed_env
 
 
@@ -63,35 +63,13 @@ def _parse_cmd_spec(raw: str) -> StdioSpec:
 
 
 def _lookup_harness_mcp(name_tokens: tuple[str, ...], root: Path, home: Path) -> StdioSpec | None:
-    for json_path in (home / ".gemini/antigravity/mcp_config.json", root / ".cursor/mcp.json", root / ".mcp.json"):
-        if not json_path.is_file():
-            continue
-        try:
-            servers = json.loads(json_path.read_text(encoding="utf-8")).get("mcpServers", {})
-        except (OSError, json.JSONDecodeError):
-            continue
-        if isinstance(servers, dict):
-            for key, spec in servers.items():
-                if any(tok in key.lower() for tok in name_tokens) and isinstance(spec, dict) and spec.get("command"):
-                    return StdioSpec(
-                        command=str(spec["command"]),
-                        args=[str(a) for a in spec.get("args", [])],
-                        env={str(k): str(v) for k, v in (spec.get("env") or {}).items()},
-                    )
-    codex_cfg = home / ".codex/config.toml"
-    if codex_cfg.is_file():
-        try:
-            servers = tomllib.loads(codex_cfg.read_text(encoding="utf-8")).get("mcp_servers", {})
-        except (OSError, tomllib.TOMLDecodeError):
-            servers = {}
-        if isinstance(servers, dict):
-            for key, spec in servers.items():
-                if any(tok in key.lower() for tok in name_tokens) and isinstance(spec, dict) and spec.get("command"):
-                    return StdioSpec(
-                        command=str(spec["command"]),
-                        args=[str(a) for a in spec.get("args", [])],
-                        env={str(k): str(v) for k, v in (spec.get("env") or {}).items()},
-                    )
+    for _cfg_path, key, spec in iter_harness_mcp_servers(root, home):
+        if any(tok in key.lower() for tok in name_tokens) and spec.get("command"):
+            return StdioSpec(
+                command=str(spec["command"]),
+                args=[str(a) for a in spec.get("args", [])],
+                env={str(k): str(v) for k, v in (spec.get("env") or {}).items()},
+            )
     return None
 
 

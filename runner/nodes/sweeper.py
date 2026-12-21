@@ -5,7 +5,6 @@ import json
 import re
 import subprocess
 import urllib.parse
-import urllib.request
 from datetime import date
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -106,9 +105,7 @@ def default_fetcher(hit: dict[str, Any]) -> str:
     url = str(hit.get("url") or "").strip()
     if not url:
         return ""
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; JobSearchRunner/1.0)"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    return config.fetch_url(url)
 
 
 def _judge_posting(llm: Any, *, skill_prompt: str, hit: dict[str, Any], framed_text: str, profile_summary: str) -> dict[str, Any]:
@@ -123,14 +120,7 @@ def _judge_posting(llm: Any, *, skill_prompt: str, hit: dict[str, Any], framed_t
         f"Posting metadata: company={hit.get('company')}, role={hit.get('role')}, location={hit.get('location')}, url={hit.get('url')}\n\n"
         f"{framed_text}"
     )
-    runner = llm.with_structured_output(SweeperDecision) if hasattr(llm, "with_structured_output") else llm
-    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}])
-    if isinstance(res, BaseModel):
-        return res.model_dump()
-    if isinstance(res, dict):
-        return res
-    content = getattr(res, "content", str(res))
-    return json.loads(content)
+    return config.invoke_structured(llm, SweeperDecision, system_msg, user_msg)
 
 
 def _profile_brief(profile_path: Path) -> str:

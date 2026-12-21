@@ -29,8 +29,6 @@ def test_eval_tailoring_faithfulness_and_doc_gate(
     from runner.nodes import drainer
 
     prof_path = tracker_root / "config/profile.json"
-    prof_path.parent.mkdir(parents=True, exist_ok=True)
-    prof_path.write_text(json.dumps(synthetic_profile), encoding="utf-8")
 
     job = mock_ats_server.JOBS["northwind"]
     sanitized = guards.sanitize_posting(mock_ats_server.posting_html(job), source="northwind", root=tracker_root)

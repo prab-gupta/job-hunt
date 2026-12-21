@@ -10,6 +10,7 @@ from pathlib import Path
 from runner import graph
 from runner.env import ROOT
 from runner.mcp_clients import TrackerMcpClient
+from runner.nodes.coordinator import DEFAULT_STAGES
 
 
 def _checkpoint_threads(db_path: Path) -> list[str]:
@@ -29,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_run = sub.add_parser("run", help="Run a coordinator pass")
     p_run.add_argument("--root", type=Path, default=ROOT)
-    p_run.add_argument("--stage", choices=("sweep", "drain", "audit"), action="append", default=None)
+    p_run.add_argument("--stage", choices=DEFAULT_STAGES, action="append", default=None)
     p_run.add_argument("--db", type=Path, default=None)
 
     p_res = sub.add_parser("resume", help="Resume an interrupted drainer thread")

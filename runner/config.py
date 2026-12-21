@@ -1,12 +1,15 @@
 """Model initialization, runtime skill prompt loading, and untrusted-text framing."""
 from __future__ import annotations
 
+import json
 import re
 import sys
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from langchain.chat_models import init_chat_model
+from pydantic import BaseModel
 
 from runner.env import RunnerEnvConfig, disable_langsmith_tracing
 
@@ -87,3 +90,21 @@ def build_chat_model(
     elif provider == "ollama" and env_cfg.get("OLLAMA_BASE_URL"):
         kwargs["base_url"] = env_cfg.get("OLLAMA_BASE_URL")
     return init_chat_model(spec, **kwargs)
+
+
+def fetch_url(url: str) -> str:
+    """Fetch a posting HTML/text URL with a standard timeout and UTF-8 replacement decoding."""
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; JobSearchRunner/1.0)"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def invoke_structured(llm: Any, schema: type[BaseModel], system_msg: str, user_msg: str) -> dict[str, Any]:
+    """Invoke an LLM with structured output when supported and return a plain dict."""
+    runner = llm.with_structured_output(schema) if hasattr(llm, "with_structured_output") else llm
+    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}])
+    if isinstance(res, BaseModel):
+        return res.model_dump()
+    if isinstance(res, dict):
+        return res
+    return json.loads(getattr(res, "content", str(res)))

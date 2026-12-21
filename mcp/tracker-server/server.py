@@ -399,7 +399,8 @@ def next_needs_you(
             and row.get("blocker") != "no_confirm"
             and (include_parked or not tracker.human_line(row))
         }
-        live_keys = {_key_str(row) for row in queue} | eligible_keys
+        queue_keys = {_key_str(row) for row in queue}
+        live_keys = eligible_keys
         claims = []
         for claim in doc["claims"]:
             if claim.get("id") not in live_keys:
@@ -419,10 +420,10 @@ def next_needs_you(
             None,
         )
         if held:
+            held_allowed = eligible_keys if claim_id else queue_keys
             for row in rows:
-                if _key_str(row) == held["id"] and _key_str(row) in (
-                    eligible_keys if claim_id else {_key_str(q) for q in queue}
-                ):
+                row_key = _key_str(row)
+                if row_key == held["id"] and row_key in held_allowed:
                     held["claimed_at"] = now.isoformat()  # calling again renews the lease
                     _save_claims_doc(root, doc)
                     return {"row": row, "claim": held, "already_held": True}
