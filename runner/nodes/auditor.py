@@ -5,6 +5,7 @@ import base64
 import json
 import re
 from datetime import datetime, timezone
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,25 @@ from runner.mcp_clients import GmailMcpClient, McpUnavailableError, TrackerMcpCl
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _PLACEHOLDER_EMAIL = "you@example.com"
+_LLM_BODY_CAP = 2000
+
+# Pre-filter mirrors mcp/tracker-server/server.py (`_verify_email_receipt`, `_check_sender`,
+# FREE_MAIL_DOMAINS, ATS_DOMAINS, COMPANY_SUFFIXES). Keep in sync. It only drops mail the
+# tracker would refuse anyway, so the tracker remains the authority on submit.
+_FREE_MAIL_DOMAINS = (
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+    "me.com", "proton.me", "protonmail.com", "aol.com",
+)
+_ATS_DOMAINS = (
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "myworkday.com", "myworkdayjobs.com",
+    "smartrecruiters.com", "recruitee.com", "teamtailor.com", "bamboohr.com", "jobvite.com", "icims.com",
+    "successfactors.com", "successfactors.eu", "personio.de", "personio.com", "breezy.hr", "welcomekit.co",
+    "welcometothejungle.com",
+)
+_COMPANY_SUFFIXES = {
+    "inc", "ltd", "llc", "gmbh", "srl", "spa", "sa", "ag", "bv", "nv", "plc", "corp",
+    "corporation", "group", "limited", "as", "aps", "ab", "oy", "co", "company",
+}
 
 
 class AuditorPick(BaseModel):
@@ -116,6 +136,54 @@ def raw_to_email_receipt(raw_msg: dict[str, Any], *, company: str, role: str) ->
     }
 
 
+def _collapse(value: str) -> str:
+    return re.sub(r"\s+", " ", (value or "").strip().lower())
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").casefold())
+
+
+def _company_token(company: str) -> str:
+    words = re.findall(r"[a-z0-9]+", (company or "").casefold())
+    while len(words) > 1 and words[-1] in _COMPANY_SUFFIXES:
+        words.pop()
+    return "".join(words)
+
+
+def _domain_in(domain: str, suffixes: tuple[str, ...]) -> bool:
+    return any(domain == entry or domain.endswith("." + entry) for entry in suffixes)
+
+
+def _plausible_sender(sender: str, token: str) -> bool:
+    _name, address = parseaddr(sender)
+    if address.count("@") != 1:
+        return False
+    domain = address.rsplit("@", 1)[1].strip().lower().rstrip(".")
+    if "." not in domain or _domain_in(domain, _FREE_MAIL_DOMAINS):
+        return False
+    labels = [_squash(label) for label in domain.split(".")[:-1]]
+    return token in labels or _domain_in(domain, _ATS_DOMAINS)
+
+
+def _prefilter_messages(row: dict[str, Any], messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep only mail the tracker could accept for this row: company in sender/subject, plausible sender, role named."""
+    token = _company_token(str(row.get("company") or ""))
+    role = _collapse(str(row.get("role") or ""))
+    if not token or not role:
+        return []
+    kept: list[dict[str, Any]] = []
+    for msg in messages:
+        sender = header_value(msg, "From")
+        subject = header_value(msg, "Subject")
+        if token not in _squash(f"{subject} {sender}") or not _plausible_sender(sender, token):
+            continue
+        text = f"{subject} {msg.get('snippet') or ''} {extract_body_text(msg)}"
+        if role in _collapse(text):
+            kept.append(msg)
+    return kept
+
+
 def _select_confirmation_id(llm: Any, *, skill_prompt: str, row: dict[str, Any], messages: list[dict[str, Any]]) -> str | None:
     if not messages:
         return None
@@ -130,7 +198,7 @@ def _select_confirmation_id(llm: Any, *, skill_prompt: str, row: dict[str, Any],
                 "subject": header_value(msg, "Subject"),
                 "received_at": _received_iso(msg),
                 "snippet": msg.get("snippet", ""),
-                "body": body_text[:2000],
+                "body": body_text[:_LLM_BODY_CAP],
             },
             ensure_ascii=False,
         )
@@ -245,11 +313,12 @@ def run_audit(
                 resolved_id = str(msg.get("id") or msg.get("message_id") or mid)
                 raw_by_id[resolved_id] = msg
 
+            # Deterministic pre-filter: with no plausible mail left, the LLM is never called and the row stays pending.
             selected_id = _select_confirmation_id(
                 llm,
                 skill_prompt=skill_prompt,
                 row=row,
-                messages=list(raw_by_id.values()),
+                messages=_prefilter_messages(row, list(raw_by_id.values())),
             )
             if not selected_id or selected_id not in raw_by_id:
                 summary["pending"] += 1

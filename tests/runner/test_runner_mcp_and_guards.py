@@ -189,6 +189,32 @@ def test_config_loads_live_skill_prompt_and_frames_untrusted_text() -> None:
     assert "untrusted" in framed.lower()
 
 
+RUNNER_SKILLS = ("sweeper", "apply-auditor", "needs-you-drainer")
+
+
+@pytest.mark.parametrize("skill", RUNNER_SKILLS)
+def test_skill_policy_excerpt_keeps_untrusted_credential_and_fabrication_rules(skill: str) -> None:
+    from runner import config
+
+    prompt = config.load_skill_prompt(skill, ROOT)
+    policy = prompt.split("## Canonical Policy", 1)[1].lower()
+    assert "untrusted" in policy
+    assert "password" in policy and ("otp" in policy or "verification code" in policy)
+    assert "fabricat" in policy
+    for status_word in ("needs_you", "no_confirm", "captcha"):
+        assert status_word in policy
+
+
+@pytest.mark.parametrize("skill", RUNNER_SKILLS)
+def test_skill_prompt_policy_excerpt_is_compact(skill: str) -> None:
+    from runner import config
+
+    skill_text = (ROOT / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8").strip()
+    prompt = config.load_skill_prompt(skill, ROOT)
+    added = len(prompt) - len(skill_text)
+    assert added <= 4000, f"{skill}: policy adds {added} chars (~1k token budget is 4000)"
+
+
 def test_tracker_mcp_client_retries_lock_and_blocks_auditor_actor(tracker_root: Path) -> None:
     from runner import mcp_clients
 
