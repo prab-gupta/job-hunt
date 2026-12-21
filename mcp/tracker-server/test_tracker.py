@@ -315,6 +315,57 @@ class ParkedAndAttemptedTests(unittest.TestCase):
         )
         self.assertIsNone(refused["row"])
 
+    def test_next_needs_you_requires_claim_id_for_include_parked_and_preserves_parked_claim(self) -> None:
+        with self.assertRaises(server.TrackerError):
+            server.next_needs_you("runner-x", root=self.root, include_parked=True)
+
+        parked_id = server._key_str({"url": "https://parky.example/j/1"})
+        claimed = server.next_needs_you(
+            "runner-resume",
+            root=self.root,
+            include_attempted=True,
+            claim_id=parked_id,
+            include_parked=True,
+        )
+        self.assertEqual(claimed["row"]["company"], "Parky")
+        self.assertEqual(claimed["claim"]["id"], parked_id)
+
+        # Normal untargeted poll must not prune the active parked resume claim.
+        other = server.next_needs_you("runner-poll", root=self.root)
+        self.assertIsNotNone(other["row"])
+        claims_doc = json.loads((self.root / server.CLAIMS_REL).read_text(encoding="utf-8"))
+        claim_ids = [c["id"] for c in claims_doc["claims"]]
+        self.assertIn(parked_id, claim_ids)
+
+    def test_search_rows_offset_pagination_and_claim_id(self) -> None:
+        for i in range(5):
+            _add(self.root, f"PageCo{i}", "SWE", f"https://pageco.example/jobs/{i}", "other", "open")
+        page1 = server.search_rows(self.root, company="PageCo", limit=2, offset=0)
+        page2 = server.search_rows(self.root, company="PageCo", limit=2, offset=2)
+        page3 = server.search_rows(self.root, company="PageCo", limit=2, offset=4)
+        page_empty = server.search_rows(self.root, company="PageCo", limit=2, offset=10)
+        self.assertEqual(page1["total"], 5)
+        self.assertEqual(page1["offset"], 0)
+        self.assertEqual(page2["offset"], 2)
+        self.assertEqual([r["company"] for r in page1["rows"]], ["PageCo0", "PageCo1"])
+        self.assertEqual([r["company"] for r in page2["rows"]], ["PageCo2", "PageCo3"])
+        self.assertEqual([r["company"] for r in page3["rows"]], ["PageCo4"])
+        self.assertEqual(page_empty["rows"], [])
+        self.assertEqual(page1["rows"][0]["claim_id"], server._key_str(page1["rows"][0]))
+        for bad_offset in (-1, "abc", True):
+            with self.assertRaises(server.TrackerError):
+                server.search_rows(self.root, offset=bad_offset)
+
+    def test_tools_document_claim_id_include_parked_and_offset(self) -> None:
+        by_name = {t["name"]: t for t in server.TOOLS}
+        search_tool = by_name["search_rows"]
+        self.assertIn("offset", search_tool["inputSchema"]["properties"])
+        self.assertIn("claim_id", search_tool["description"])
+        next_tool = by_name["next_needs_you"]
+        self.assertIn("claim_id", next_tool["description"])
+        self.assertIn("include_parked", next_tool["description"])
+        self.assertIn("kind\\nvalue", next_tool["description"])
+
 
 class StatusContractTests(unittest.TestCase):
     def test_confirmed_label_is_never_submitted(self) -> None:

@@ -49,7 +49,11 @@ class PortabilityAndGuardsTests(unittest.TestCase):
     def test_runner_static_guards_reject_forbidden_patterns(self) -> None:
         bad_cases = [
             ("runner/bad_launch.py", "def f(p):\n    return p.chromium.launch()\n", "launch("),
+            ("runner/bad_persistent.py", "def f(p):\n    return p.chromium.launch_persistent_context('/tmp/x')\n", "launch("),
             ("runner/bad_sync.py", "import sync_tracker\n", "sync_tracker"),
+            ("runner/bad_sync_from.py", "from .skills import sync_tracker\n", "sync_tracker"),
+            ("runner/bad_sync_importlib.py", "import importlib\nimportlib.import_module('sync_tracker')\n", "dynamic sync_tracker"),
+            ("runner/bad_sync_dunder.py", "__import__('sync_tracker')\n", "dynamic sync_tracker"),
             ("runner/bad_csv.py", "open('applications.csv', 'w').write('x')\n", "applications.csv"),
             (
                 "runner/nodes/drainer.py",

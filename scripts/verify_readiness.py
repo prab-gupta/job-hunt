@@ -121,7 +121,7 @@ def test_runner_optional_status(root: Path = ROOT):
     if uv_bin and venv_py.is_file():
         return True, f"optional runner env ready ({uv_bin})"
     if uv_bin:
-        return True, f"optional: uv installed ({uv_bin}); run ./bootstrap.sh to sync runner/.venv"
+        return True, f"optional: uv installed ({uv_bin}); run ./bootstrap.sh to sync .venv"
     return True, "optional: uv not installed (stdlib skill mode ready)"
 
 

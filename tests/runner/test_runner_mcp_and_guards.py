@@ -37,6 +37,92 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
     sys.stdout.flush()
 """
+    elif mode == "gmail_threads":
+        code = """
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake-gmail-threads", "version": "1"}}
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        res = {"tools": [{"name": "search_threads", "inputSchema": {"type": "object"}}, {"name": "get_thread", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        if name == "search_threads":
+            payload = {"threads": [{"id": "thread-42"}]}
+        else:
+            payload = {
+                "id": "thread-42",
+                "messages": [
+                    {"id": "msg-1", "snippet": "earlier"},
+                    {"id": "msg-2", "snippet": "latest confirmation"},
+                ],
+            }
+        res = {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": False}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+    elif mode == "gmail_bad_json":
+        code = """
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake-bad", "version": "1"}}
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        res = {"tools": [{"name": "list_messages", "inputSchema": {"type": "object"}}, {"name": "get_message", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        res = {"content": [{"type": "text", "text": "not valid json!"}], "isError": False}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+    elif mode == "gmail_no_tools":
+        code = """
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake-empty", "version": "1"}}
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        res = {"tools": [{"name": "unrelated_tool", "inputSchema": {"type": "object"}}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
+    elif mode == "sleep":
+        code = """
+import json, sys, time
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid, method = msg.get("id"), msg.get("method")
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "fake-sleep", "version": "1"}}
+    elif method == "notifications/initialized":
+        continue
+    elif method == "tools/list":
+        res = {"tools": [{"name": "hang", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        time.sleep(5)
+        res = {"content": [{"type": "text", "text": "{}"}], "isError": False}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\\n")
+    sys.stdout.flush()
+"""
     else:
         code = """
 import json, os, sys
@@ -173,20 +259,273 @@ def test_mcp_clients_resolve_from_harness_config_pass_scrubbed_env_and_fail_clos
         mcp_clients.GmailMcpClient.from_env(root=tmp_path, home=empty_home)
 
 
+def _make_receipt(
+    root: Path,
+    gate: str,
+    *,
+    url: str = "https://jobs.example.com/1",
+    company: str = "Northwind",
+    role: str = "AI Engineer",
+    artifact: bytes | None = b"%PDF-1.7 cv",
+    kind: str | None = None,
+    **overrides,
+) -> str:
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+
+    body = {
+        "schema": "gate-receipt/v1",
+        "gate": gate,
+        "ok": True,
+        "company": company,
+        "role": role,
+        "url": url,
+        "created_at": (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat(),
+    }
+    if artifact is not None:
+        digest = hashlib.sha256(artifact).hexdigest()
+        rel = f"loop/.gate-receipts/artifact-{gate}-{digest[:8]}.bin"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(artifact)
+        body["artifact_path"] = rel
+        body["artifact_sha256"] = digest
+    else:
+        body["artifact_sha256"] = hashlib.sha256(b"payload").hexdigest()
+    if kind is not None:
+        body["kind"] = kind
+    body.update(overrides)
+    data = json.dumps(body, sort_keys=True).encode("utf-8")
+    rid = hashlib.sha256(data).hexdigest()
+    path = root / "loop/.gate-receipts" / f"{rid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return rid
+
+
+def test_config_fetch_url_blocks_ssrf_local_files_redirects_and_caps_bytes() -> None:
+    import socket
+    import urllib.request
+    from runner import config
+
+    for bad_url in ("file:///etc/passwd", "ftp://example.com/file", "https:///no-host"):
+        with pytest.raises(ValueError):
+            config.fetch_url(bad_url)
+
+    for non_public in (
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.2",
+        "169.254.169.254",
+        "0.0.0.0",
+        "224.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "fe80::1%eth0",
+    ):
+        with mock.patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (non_public, 80))]):
+            with pytest.raises(ValueError, match="Blocked non-public|invalid IP"):
+                config.fetch_url("https://jobs.example.com/posting")
+
+    # Redirect target pointing to loopback must be blocked before following.
+    def fake_getaddrinfo(host, port, type=0):
+        ip = "127.0.0.1" if host == "internal.local" else "93.184.216.34"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    handler = config._SafeRedirectHandler()
+    req = urllib.request.Request("https://jobs.example.com/posting")
+    with mock.patch("socket.getaddrinfo", side_effect=fake_getaddrinfo):
+        with pytest.raises(ValueError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://internal.local/secret")
+
+    # Response body read is capped at MAX_BYTES.
+    fake_resp = mock.MagicMock()
+    fake_resp.__enter__.return_value = fake_resp
+    fake_resp.read.return_value = b"a" * 10
+    fake_opener = mock.MagicMock()
+    fake_opener.open.return_value = fake_resp
+    with (
+        mock.patch("socket.getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]),
+        mock.patch("urllib.request.build_opener", return_value=fake_opener),
+    ):
+        text = config.fetch_url("https://jobs.example.com/posting")
+    assert text == "a" * 10
+    fake_resp.read.assert_called_once_with(config.MAX_BYTES)
+
+
+def test_config_resolve_candidate_email_prefers_profile_and_ignores_placeholder(tmp_path: Path) -> None:
+    from runner import config, env as runner_env
+
+    env_cfg = runner_env.RunnerEnvConfig(root=tmp_path, values={"CANDIDATE_EMAIL": "you@example.com"}, jobs_account_password="")
+    assert config.resolve_candidate_email(tmp_path, env_cfg) == ""
+
+    env_real = runner_env.RunnerEnvConfig(root=tmp_path, values={"CANDIDATE_EMAIL": "fallback@example.com"}, jobs_account_password="")
+    assert config.resolve_candidate_email(tmp_path, env_real) == "fallback@example.com"
+
+    prof = tmp_path / "config/profile.json"
+    prof.parent.mkdir(parents=True)
+    prof.write_text(json.dumps({"candidate_email": "top@example.com"}), encoding="utf-8")
+    assert config.resolve_candidate_email(tmp_path, env_real) == "top@example.com"
+
+    prof.write_text(json.dumps({"candidate": {"email": "nested@example.com"}, "candidate_email": "top@example.com"}), encoding="utf-8")
+    assert config.resolve_candidate_email(tmp_path, env_real) == "nested@example.com"
+
+    prof.write_text(json.dumps({"candidate": {"email": "you@example.com"}}), encoding="utf-8")
+    assert config.resolve_candidate_email(tmp_path, env_real) == "fallback@example.com"
+
+
+def test_mcp_clients_timeout_non_json_and_thread_mode(tmp_path: Path) -> None:
+    from runner import env as runner_env, mcp_clients
+
+    thread_srv = tmp_path / "gmail_threads.py"
+    bad_srv = tmp_path / "gmail_bad.py"
+    empty_srv = tmp_path / "gmail_empty.py"
+    sleep_srv = tmp_path / "sleep_srv.py"
+    _write_fake_mcp_server(thread_srv, "gmail_threads")
+    _write_fake_mcp_server(bad_srv, "gmail_bad_json")
+    _write_fake_mcp_server(empty_srv, "gmail_no_tools")
+    _write_fake_mcp_server(sleep_srv, "sleep")
+
+    # Thread mode preserves message id and outer threadId.
+    gmail_threads = mcp_clients.GmailMcpClient(
+        mcp_clients.StdioSpec(command=sys.executable, args=[str(thread_srv)], env={}),
+        root=tmp_path,
+    )
+    assert gmail_threads.search_messages("acme", limit=2) == [{"id": "thread-42"}]
+    msg = gmail_threads.read_message("thread-42")
+    assert msg["id"] == "msg-2"
+    assert msg["threadId"] == "thread-42"
+
+    # Non-JSON output raises McpUnavailableError for Gmail and TrackerToolError for Tracker.
+    gmail_bad = mcp_clients.GmailMcpClient(
+        mcp_clients.StdioSpec(command=sys.executable, args=[str(bad_srv)], env={}),
+        root=tmp_path,
+    )
+    with pytest.raises(mcp_clients.McpUnavailableError, match="non-JSON"):
+        gmail_bad.search_messages("acme")
+    with pytest.raises(mcp_clients.McpUnavailableError, match="non-JSON"):
+        gmail_bad.read_message("m1")
+
+    tracker = mcp_clients.TrackerMcpClient(root=tmp_path)
+    with mock.patch.object(tracker._client, "call_tool_raw", return_value=(False, "not json")):
+        with pytest.raises(mcp_clients.TrackerToolError, match="non-JSON"):
+            tracker._call_once("stats", {})
+    with mock.patch.object(tracker._client, "call_tool_raw", return_value=(False, '["list"]')):
+        with pytest.raises(mcp_clients.TrackerToolError, match="JSON object"):
+            tracker._call_once("stats", {})
+
+    # Missing Gmail tool names fail closed.
+    gmail_empty = mcp_clients.GmailMcpClient(
+        mcp_clients.StdioSpec(command=sys.executable, args=[str(empty_srv)], env={}),
+        root=tmp_path,
+    )
+    with pytest.raises(mcp_clients.McpUnavailableError):
+        gmail_empty.search_messages("acme")
+    with pytest.raises(mcp_clients.McpUnavailableError):
+        gmail_empty.read_message("m1")
+
+    # Timeout converts wedged server into McpUnavailableError.
+    slow_client = mcp_clients.BaseStdioMcpClient(
+        mcp_clients.StdioSpec(command=sys.executable, args=[str(sleep_srv)], env={}),
+        cwd=tmp_path,
+        timeout_seconds=0.4,
+    )
+    with pytest.raises(mcp_clients.McpUnavailableError, match="timed out"):
+        slow_client.call_tool_raw("hang", {})
+
+    # JSON command spec override via env_cfg and missing chrome-devtools config error.
+    json_spec = json.dumps({"command": sys.executable, "args": [str(thread_srv)], "env": {"FOO": "bar"}})
+    cfg = runner_env.RunnerEnvConfig(root=tmp_path, values={"GMAIL_MCP_CMD": json_spec}, jobs_account_password="")
+    parsed_gmail = mcp_clients.GmailMcpClient.from_env(root=tmp_path, home=tmp_path / "empty", env_cfg=cfg)
+    assert parsed_gmail.search_messages("q") == [{"id": "thread-42"}]
+    with pytest.raises(mcp_clients.McpConfigError):
+        mcp_clients.ChromeDevtoolsMcpClient.from_env(root=tmp_path, home=tmp_path / "empty", env_cfg=cfg)
+
+
+def test_guards_subprocess_timeout_raises_gate_refused(tmp_path: Path) -> None:
+    import subprocess
+    from runner import guards
+
+    with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd=["tool"], timeout=360)):
+        with pytest.raises(guards.GateRefusedError, match="timed out"):
+            guards._run_json_cmd(["tool"], root=tmp_path)
+
+
 def test_guards_verify_submit_bundle_requires_all_three_receipts(tracker_root: Path, synthetic_profile: dict, fake_compile) -> None:
     from runner import guards
 
     prof_path = tracker_root / "config/profile.json"
     prof_path.parent.mkdir(parents=True, exist_ok=True)
     prof_path.write_text(json.dumps(synthetic_profile), encoding="utf-8")
+    url = "https://jobs.example.com/1"
+    cv_bytes = b"%PDF-1.7 cv tailored"
+    cover_bytes = b"%PDF-1.7 cover tailored"
 
-    # Missing receipts must fail submit bundle check.
+    doc_cv = _make_receipt(tracker_root, "doc_gate", artifact=cv_bytes, kind="cv")
+    stage_cv = _make_receipt(tracker_root, "stage_verified_upload", artifact=cv_bytes, kind="cv")
+    val_ok = _make_receipt(tracker_root, "validate_form_payload", artifact=None)
+
+    # Valid bundle passes, including normalized URL differences.
+    loaded = guards.verify_submit_bundle(
+        root=tracker_root,
+        url=url + "/?utm_source=test",
+        company="Northwind",
+        role="AI Engineer",
+        receipt_ids=[doc_cv, stage_cv, val_ok],
+        cover_letter_required=False,
+    )
+    assert len(loaded) == 3
+
+    # Empty or partial bundles fail.
+    for bad in ([], [doc_cv, stage_cv], [doc_cv, val_ok], [stage_cv, val_ok]):
+        with pytest.raises(guards.GateRefusedError):
+            guards.verify_submit_bundle(
+                root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+                receipt_ids=bad, cover_letter_required=False,
+            )
+
+    # Path traversal, tampered receipt, row mismatch, and unpaired CV hash all fail.
     with pytest.raises(guards.GateRefusedError):
         guards.verify_submit_bundle(
-            root=tracker_root,
-            url="https://jobs.example.com/1",
-            company="Northwind",
-            role="AI Engineer",
-            receipt_ids=[],
-            cover_letter_required=False,
+            root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+            receipt_ids=["../../applications", stage_cv, val_ok], cover_letter_required=False,
         )
+    with pytest.raises(guards.GateRefusedError):
+        guards.verify_submit_bundle(
+            root=tracker_root, url="https://jobs.example.com/other", company="Northwind", role="AI Engineer",
+            receipt_ids=[doc_cv, stage_cv, val_ok], cover_letter_required=False,
+        )
+    other_stage = _make_receipt(tracker_root, "stage_verified_upload", artifact=b"%PDF-1.7 wrong", kind="cv")
+    with pytest.raises(guards.GateRefusedError):
+        guards.verify_submit_bundle(
+            root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+            receipt_ids=[doc_cv, other_stage, val_ok], cover_letter_required=False,
+        )
+
+    # cover_letter_required=True demands a paired cover doc_gate + stage_verified_upload.
+    with pytest.raises(guards.GateRefusedError):
+        guards.verify_submit_bundle(
+            root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+            receipt_ids=[doc_cv, stage_cv, val_ok], cover_letter_required=True,
+        )
+    doc_cov = _make_receipt(tracker_root, "doc_gate", artifact=cover_bytes, kind="cover")
+    stage_cov = _make_receipt(tracker_root, "stage_verified_upload", artifact=cover_bytes, kind="cover")
+    loaded_cov = guards.verify_submit_bundle(
+        root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+        receipt_ids=[doc_cv, stage_cv, val_ok, doc_cov, stage_cov], cover_letter_required=True,
+    )
+    assert len(loaded_cov) == 5
+
+    # Tampered receipt JSON bytes fail sha256 verification.
+    rec_path = tracker_root / "loop/.gate-receipts" / f"{doc_cv}.json"
+    orig = rec_path.read_bytes()
+    rec_path.write_bytes(orig.replace(b'"ok": true', b'"ok": true '))
+    try:
+        assert guards.receipt_is_fresh(tracker_root, doc_cv) is None
+        with pytest.raises(guards.GateRefusedError):
+            guards.verify_submit_bundle(
+                root=tracker_root, url=url, company="Northwind", role="AI Engineer",
+                receipt_ids=[doc_cv, stage_cv, val_ok], cover_letter_required=False,
+            )
+    finally:
+        rec_path.write_bytes(orig)

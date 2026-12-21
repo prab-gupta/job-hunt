@@ -1,6 +1,9 @@
 """Typed subprocess wrappers over the repository's deterministic gate tools."""
 from __future__ import annotations
 
+import functools
+import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -18,15 +21,40 @@ class GateRefusedError(RuntimeError):
     """Raised when a deterministic gate or submit-bundle verification fails."""
 
 
-def _run_json_cmd(cmd: list[str], *, root: Path, stdin_text: str | None = None, ok_codes: tuple[int, ...] = (0,)) -> tuple[int, dict[str, Any], str]:
-    res = subprocess.run(
-        cmd,
-        cwd=root,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        env=scrubbed_env({"TRACKER_ROOT": str(root)}),
-    )
+SUBPROCESS_TIMEOUT_SECONDS = 360
+
+
+@functools.cache
+def _tracker_server():
+    server_path = ROOT / "mcp/tracker-server/server.py"
+    spec = importlib.util.spec_from_file_location("runner_tracker_server_guard", server_path)
+    if spec is None or spec.loader is None:
+        raise GateRefusedError(f"Unable to load canonical receipt verifier: {server_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _run_json_cmd(
+    cmd: list[str],
+    *,
+    root: Path,
+    stdin_text: str | None = None,
+    ok_codes: tuple[int, ...] = (0,),
+    timeout: float = SUBPROCESS_TIMEOUT_SECONDS,
+) -> tuple[int, dict[str, Any], str]:
+    try:
+        res = subprocess.run(
+            cmd,
+            cwd=root,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            env=scrubbed_env({"TRACKER_ROOT": str(root)}),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise GateRefusedError(f"{' '.join(cmd)} timed out after {timeout}s") from exc
     parsed: dict[str, Any] = {}
     if res.stdout.strip():
         try:
@@ -190,22 +218,47 @@ def validate_payload(payload: dict[str, Any], *, url: str, company: str, role: s
 
 
 def receipt_is_fresh(root: Path, receipt_id: str, *, max_age_seconds: int = RECEIPT_MAX_AGE_SECONDS) -> dict[str, Any] | None:
-    """Read a receipt file under `loop/.gate-receipts/` and return it if passing and within `max_age_seconds`."""
-    if not receipt_id:
+    """Validate receipt hash, schema, artifact integrity, and freshness against the canonical tracker contract."""
+    if not isinstance(receipt_id, str) or not receipt_id:
         return None
-    path = Path(root) / "loop/.gate-receipts" / f"{receipt_id}.json"
+    srv = _tracker_server()
+    if not srv.HEX64_RE.fullmatch(receipt_id):
+        return None
+    root_path = Path(root).resolve()
+    path = root_path / srv.GATE_DIR_REL / f"{receipt_id}.json"
     if not path.is_file():
         return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        ts = datetime.fromisoformat(str(data.get("created_at", "")))
-    except (OSError, ValueError):
+        raw = path.read_bytes()
+    except OSError:
         return None
-    if ts.tzinfo is None or not data.get("ok"):
+    if hashlib.sha256(raw).hexdigest() != receipt_id:
         return None
-    age = (datetime.now(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds()
-    if age < -300 or age > max_age_seconds:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
         return None
+    if not isinstance(data, dict) or data.get("schema") != srv.RECEIPT_SCHEMA:
+        return None
+    gate = data.get("gate")
+    if gate not in srv.REQUIRED_GATES or data.get("ok") is not True:
+        return None
+    created = srv._parse_ts(data.get("created_at"))
+    if created is None:
+        return None
+    age = (datetime.now(timezone.utc) - created.astimezone(timezone.utc)).total_seconds()
+    if age < -srv.CLOCK_SKEW or age > max_age_seconds:
+        return None
+    sha = data.get("artifact_sha256")
+    if not isinstance(sha, str) or not srv.HEX64_RE.fullmatch(sha):
+        return None
+    if gate != "validate_form_payload" or data.get("artifact_path"):
+        try:
+            artifact = srv._inside(root_path, data.get("artifact_path"))
+        except srv.TrackerError:
+            return None
+        if not artifact.is_file() or srv.tracker.sha256(artifact) != sha:
+            return None
     return data
 
 
@@ -218,29 +271,16 @@ def verify_submit_bundle(
     receipt_ids: list[str],
     cover_letter_required: bool,
 ) -> list[dict[str, Any]]:
-    """Verify locally that fresh passing doc_gate, stage_verified_upload, and validate_form_payload receipts exist."""
+    """Verify submit receipts via the canonical tracker verifier so pre-submit and tracker checks never drift."""
+    srv = _tracker_server()
+    root_path = Path(root).resolve()
+    row = {"url": url or "", "company": company or "", "role": role or ""}
+    try:
+        srv._verify_gate_receipts(root_path, row, receipt_ids, cover_required=cover_letter_required)
+    except srv.TrackerError as exc:
+        raise GateRefusedError(str(exc)) from exc
     loaded: list[dict[str, Any]] = []
     for rid in receipt_ids:
-        rec = receipt_is_fresh(root, rid)
-        if rec is None:
-            raise GateRefusedError(f"Missing or expired gate receipt: {rid!r}")
-        if url and rec.get("url") and rec.get("url") != url:
-            raise GateRefusedError(f"Receipt URL mismatch: {rec.get('url')!r} != {url!r}")
-        if company and rec.get("company") and rec.get("company").lower() != company.lower():
-            raise GateRefusedError(f"Receipt company mismatch: {rec.get('company')!r} != {company!r}")
-        if role and rec.get("role") and rec.get("role").lower() != role.lower():
-            raise GateRefusedError(f"Receipt role mismatch: {rec.get('role')!r} != {role!r}")
-        loaded.append(rec)
-
-    gates = {r.get("gate") for r in loaded}
-    required_gates = {"doc_gate", "stage_verified_upload", "validate_form_payload"}
-    if not required_gates.issubset(gates):
-        raise GateRefusedError(f"Incomplete submit receipt bundle: have {sorted(gates)}, need {sorted(required_gates)}")
-
-    doc_hashes = {(r.get("kind") or "cv", r.get("artifact_sha256")) for r in loaded if r.get("gate") == "doc_gate"}
-    stage_hashes = {(r.get("kind") or "cv", r.get("artifact_sha256")) for r in loaded if r.get("gate") == "stage_verified_upload"}
-    if not any(k == "cv" and (k, h) in doc_hashes for k, h in stage_hashes):
-        raise GateRefusedError("Submit requires a paired cv doc_gate + stage_verified_upload receipt")
-    if cover_letter_required and not any(k == "cover" and (k, h) in doc_hashes for k, h in stage_hashes):
-        raise GateRefusedError("cover_letter_required=True requires a paired cover doc_gate + stage_verified_upload receipt")
+        path = root_path / srv.GATE_DIR_REL / f"{rid}.json"
+        loaded.append(json.loads(path.read_text(encoding="utf-8")))
     return loaded

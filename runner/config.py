@@ -1,9 +1,12 @@
 """Model initialization, runtime skill prompt loading, and untrusted-text framing."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import socket
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -92,11 +95,88 @@ def build_chat_model(
     return init_chat_model(spec, **kwargs)
 
 
+MAX_BYTES = 2_000_000
+_PLACEHOLDER_EMAIL = "you@example.com"
+
+
+def _clean_email(value: object) -> str:
+    email = str(value or "").strip()
+    if not email or email.lower() == _PLACEHOLDER_EMAIL:
+        return ""
+    return email
+
+
+def resolve_candidate_email(root: Path, env_cfg: RunnerEnvConfig) -> str:
+    """Resolve candidate mailbox from config/profile.json with .env fallback, ignoring placeholders."""
+    prof_path = Path(root) / "config/profile.json"
+    if prof_path.is_file():
+        try:
+            data = json.loads(prof_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            candidate = data.get("candidate")
+            if isinstance(candidate, dict):
+                email = _clean_email(candidate.get("email"))
+                if email:
+                    return email
+            email = _clean_email(data.get("candidate_email"))
+            if email:
+                return email
+    return _clean_email(env_cfg.get("CANDIDATE_EMAIL"))
+
+
+def _validate_public_http_url(url: str) -> str:
+    """Require http/https with a hostname resolving only to public, non-reserved IP addresses."""
+    parts = urllib.parse.urlsplit(str(url or "").strip())
+    if parts.scheme.lower() not in {"http", "https"}:
+        raise ValueError(f"Unsupported URL scheme {parts.scheme!r}: only http and https are allowed")
+    hostname = parts.hostname
+    if not hostname:
+        raise ValueError(f"URL is missing a hostname: {url!r}")
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Failed to resolve host {hostname!r}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"Host {hostname!r} did not resolve to any IP address")
+    for info in infos:
+        raw_ip = info[4][0]
+        ip_text = raw_ip.split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_text)
+        except ValueError as exc:
+            raise ValueError(f"Host {hostname!r} resolved to invalid IP {raw_ip!r}") from exc
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        if (
+            ip.is_loopback
+            or ip.is_private
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+            or not ip.is_global
+        ):
+            raise ValueError(f"Blocked non-public destination IP {ip} for host {hostname!r}")
+    return parts.geturl()
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_http_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
 def fetch_url(url: str) -> str:
-    """Fetch a posting HTML/text URL with a standard timeout and UTF-8 replacement decoding."""
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; JobSearchRunner/1.0)"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    """Fetch a public http/https posting URL with SSRF checks, redirect validation, and a 2 MiB cap."""
+    safe_url = _validate_public_http_url(url)
+    req = urllib.request.Request(safe_url, headers={"User-Agent": "Mozilla/5.0 (compatible; JobSearchRunner/1.0)"})
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    with opener.open(req, timeout=15) as resp:
+        return resp.read(MAX_BYTES).decode("utf-8", errors="replace")
 
 
 def invoke_structured(llm: Any, schema: type[BaseModel], system_msg: str, user_msg: str) -> dict[str, Any]:

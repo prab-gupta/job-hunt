@@ -8,6 +8,7 @@ import shlex
 import sys
 import time
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -82,10 +83,18 @@ def _extract_result_text(result: Any) -> tuple[bool, str]:
 class BaseStdioMcpClient:
     """Short-lived stdio MCP session wrapper using allowlisted `scrubbed_env()`."""
 
-    def __init__(self, spec: StdioSpec, *, extra_env: dict[str, str] | None = None, cwd: Path = ROOT) -> None:
+    def __init__(
+        self,
+        spec: StdioSpec,
+        *,
+        extra_env: dict[str, str] | None = None,
+        cwd: Path = ROOT,
+        timeout_seconds: float = 60.0,
+    ) -> None:
         self.spec = spec
         self.extra_env = extra_env or {}
         self.cwd = Path(cwd)
+        self.timeout_seconds = float(timeout_seconds)
 
     def _params(self) -> StdioServerParameters:
         merged_extra = {**self.spec.env, **self.extra_env}
@@ -97,6 +106,8 @@ class BaseStdioMcpClient:
         )
 
     def list_tools(self) -> list[str]:
+        timeout = self.timeout_seconds
+
         async def _run() -> list[str]:
             async with stdio_client(self._params()) as (read, write):
                 async with ClientSession(read, write) as session:
@@ -104,21 +115,37 @@ class BaseStdioMcpClient:
                     listed = await session.list_tools()
                     return [t.name for t in listed.tools]
 
+        async def _run_bounded() -> list[str]:
+            return await asyncio.wait_for(_run(), timeout=timeout)
+
         try:
-            return _run_coro(_run)
+            return _run_coro(_run_bounded)
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise McpUnavailableError(f"MCP list_tools timed out after {timeout}s for {self.spec.command}") from exc
         except Exception as exc:
             raise McpUnavailableError(f"MCP list_tools failed for {self.spec.command}: {exc}") from exc
 
     def call_tool_raw(self, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, str]:
+        timeout = self.timeout_seconds
+
         async def _run() -> tuple[bool, str]:
             async with stdio_client(self._params()) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    result = await session.call_tool(name, arguments or {})
+                    result = await session.call_tool(
+                        name,
+                        arguments or {},
+                        read_timeout_seconds=timedelta(seconds=timeout),
+                    )
                     return _extract_result_text(result)
 
+        async def _run_bounded() -> tuple[bool, str]:
+            return await asyncio.wait_for(_run(), timeout=timeout)
+
         try:
-            return _run_coro(_run)
+            return _run_coro(_run_bounded)
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise McpUnavailableError(f"MCP call {name!r} timed out after {timeout}s for {self.spec.command}") from exc
         except Exception as exc:
             raise McpUnavailableError(f"MCP call {name!r} failed for {self.spec.command}: {exc}") from exc
 
@@ -133,6 +160,7 @@ class TrackerMcpClient:
         allow_auditor: bool = False,
         max_lock_retries: int = 5,
         base_backoff: float = 0.25,
+        timeout_seconds: float = 60.0,
     ) -> None:
         self.root = Path(root).resolve()
         self.allow_auditor = allow_auditor
@@ -143,13 +171,21 @@ class TrackerMcpClient:
             args=[str(ROOT / "mcp/tracker-server/server.py")],
             env={"TRACKER_ROOT": str(self.root)},
         )
-        self._client = BaseStdioMcpClient(spec, cwd=self.root)
+        self._client = BaseStdioMcpClient(spec, cwd=self.root, timeout_seconds=timeout_seconds)
 
     def _call_once(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         is_error, text = self._client.call_tool_raw(tool, arguments)
         if is_error:
             raise TrackerToolError(text or f"tracker tool {tool!r} failed")
-        return json.loads(text) if text else {}
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise TrackerToolError(f"tracker tool {tool!r} returned non-JSON output: {text[:200]}") from exc
+        if not isinstance(data, dict):
+            raise TrackerToolError(f"tracker tool {tool!r} expected JSON object, got {type(data).__name__}")
+        return data
 
     def call(self, tool: str, **arguments: Any) -> dict[str, Any]:
         actor = str(arguments.get("actor") or "")
@@ -172,8 +208,13 @@ class TrackerMcpClient:
 class ChromeDevtoolsMcpClient:
     """Fail-closed stdio client for the user's `chrome-devtools` MCP server."""
 
-    def __init__(self, spec: StdioSpec, *, cdp_url: str, root: Path = ROOT) -> None:
-        self._client = BaseStdioMcpClient(spec, extra_env={"CDP_URL": cdp_url}, cwd=root)
+    def __init__(self, spec: StdioSpec, *, cdp_url: str, root: Path = ROOT, timeout_seconds: float = 60.0) -> None:
+        self._client = BaseStdioMcpClient(
+            spec,
+            extra_env={"CDP_URL": cdp_url},
+            cwd=root,
+            timeout_seconds=timeout_seconds,
+        )
         self.cdp_url = cdp_url
 
     @classmethod
@@ -214,9 +255,16 @@ class ChromeDevtoolsMcpClient:
 class GmailMcpClient:
     """Fail-closed stdio client normalizing `list_messages`/`get_message` and `search_threads`/`get_thread`."""
 
-    def __init__(self, spec: StdioSpec, *, candidate_email: str = "", root: Path = ROOT) -> None:
+    def __init__(
+        self,
+        spec: StdioSpec,
+        *,
+        candidate_email: str = "",
+        root: Path = ROOT,
+        timeout_seconds: float = 60.0,
+    ) -> None:
         extra = {"CANDIDATE_EMAIL": candidate_email} if candidate_email else {}
-        self._client = BaseStdioMcpClient(spec, extra_env=extra, cwd=root)
+        self._client = BaseStdioMcpClient(spec, extra_env=extra, cwd=root, timeout_seconds=timeout_seconds)
         self._tools: set[str] | None = None
 
     @classmethod
@@ -253,10 +301,26 @@ class GmailMcpClient:
             raise McpUnavailableError(f"Gmail MCP exposes neither list_messages nor search_threads (found {sorted(tools)})")
         if is_err:
             raise McpUnavailableError(f"Gmail search failed: {text}")
-        data = json.loads(text) if text else {}
+        if not text:
+            return []
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise McpUnavailableError(f"Gmail search returned non-JSON output: {text[:200]}") from exc
         if isinstance(data, list):
+            if not all(isinstance(item, dict) for item in data):
+                raise McpUnavailableError("Gmail search returned non-object entries in list")
             return data
-        return list(data.get("messages") or data.get("threads") or [])
+        if not isinstance(data, dict):
+            raise McpUnavailableError(f"Gmail search expected JSON object or list, got {type(data).__name__}")
+        items = data.get("messages")
+        if items is None:
+            items = data.get("threads")
+        if items is None:
+            return []
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise McpUnavailableError("Gmail search returned invalid messages/threads list")
+        return list(items)
 
     def read_message(self, item_id: str) -> dict[str, Any]:
         tools = self._tool_names()
@@ -268,7 +332,22 @@ class GmailMcpClient:
             raise McpUnavailableError(f"Gmail MCP exposes neither get_message nor get_thread (found {sorted(tools)})")
         if is_err:
             raise McpUnavailableError(f"Gmail read failed: {text}")
-        data = json.loads(text) if text else {}
-        if isinstance(data, dict) and "messages" in data and isinstance(data["messages"], list) and data["messages"]:
-            return data["messages"][-1]
-        return data if isinstance(data, dict) else {"raw": data}
+        if not text:
+            return {}
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise McpUnavailableError(f"Gmail read returned non-JSON output: {text[:200]}") from exc
+        if not isinstance(data, dict):
+            raise McpUnavailableError(f"Gmail read expected JSON object, got {type(data).__name__}")
+        if "messages" in data and isinstance(data["messages"], list) and data["messages"]:
+            msg = data["messages"][-1]
+            if not isinstance(msg, dict):
+                raise McpUnavailableError("Gmail thread message entry is not a JSON object")
+            outer_thread = data.get("threadId") or data.get("id")
+            if outer_thread and not msg.get("threadId"):
+                msg = {**msg, "threadId": outer_thread}
+            return msg
+        if "threadId" not in data and item_id and "get_thread" in tools and "get_message" not in tools:
+            data = {**data, "threadId": item_id}
+        return data

@@ -273,12 +273,21 @@ def search_rows(
     company: str = "",
     text: str = "",
     limit: int = 20,
+    offset: int = 0,
 ) -> dict:
     root = root or repo_root()
     _reject_secrets({"status": status, "blocker": blocker, "company": company, "text": text})
     if status and status not in tracker.ALLOWED:
         raise TrackerError(f"status {status!r} is not allowed")
     limit = max(1, min(int(limit or 20), 50))
+    if isinstance(offset, bool):
+        raise TrackerError("offset must be a non-negative integer")
+    try:
+        offset_int = int(offset) if offset not in (None, "") else 0
+    except (TypeError, ValueError):
+        raise TrackerError("offset must be a non-negative integer") from None
+    if offset_int < 0:
+        raise TrackerError("offset must be a non-negative integer")
     needle = (text or "").casefold()
     company_needle = (company or "").casefold()
     matched = []
@@ -298,8 +307,9 @@ def search_rows(
         if len(notes) > 400:
             item["notes"] = notes[:400] + "..."
         item["line"] = index
+        item["claim_id"] = _key_str(row)
         matched.append(item)
-    return {"total": len(matched), "rows": matched[:limit]}
+    return {"total": len(matched), "offset": offset_int, "rows": matched[offset_int : offset_int + limit]}
 
 
 def _load_claims_doc(root: Path) -> dict:
@@ -384,6 +394,8 @@ def next_needs_you(
     if not agent:
         raise TrackerError("agent is required")
     claim_id = (claim_id or "").strip()
+    if include_parked and not claim_id:
+        raise TrackerError("include_parked requires claim_id (kind\\nvalue format)")
     _reject_secrets({"agent": agent, "claim_id": claim_id})
     with tracker_lock(root):
         rows = _read_rows(root)
@@ -400,7 +412,11 @@ def next_needs_you(
             and (include_parked or not tracker.human_line(row))
         }
         queue_keys = {_key_str(row) for row in queue}
-        live_keys = eligible_keys
+        live_keys = {
+            _key_str(row)
+            for row in rows
+            if row.get("status") == "needs_you" and row.get("blocker") != "no_confirm"
+        }
         claims = []
         for claim in doc["claims"]:
             if claim.get("id") not in live_keys:
@@ -856,7 +872,10 @@ TOOLS = [
     },
     {
         "name": "search_rows",
-        "description": "Filter tracker rows by status, blocker type, company, or text.",
+        "description": (
+            "Filter tracker rows by status, blocker type, company, or text. "
+            "Returns total, offset, and up to limit (max 50) rows, each including line and claim_id (`kind\\nvalue`)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -864,7 +883,8 @@ TOOLS = [
                 "blocker": {"type": "string"},
                 "company": {"type": "string"},
                 "text": {"type": "string"},
-                "limit": {"type": "integer"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "offset": {"type": "integer", "minimum": 0},
             },
             "additionalProperties": False,
         },
@@ -877,18 +897,27 @@ TOOLS = [
             "then other rows with no human step. Captcha, human sign-in, upload, "
             "eligibility, no_confirm, and rows whose notes record a parked question or "
             "missing fact (notes start with `parked YYYY-MM-DD:` or `needs user:`) are not "
-            "returned. A row this agent released, or whose claim expired, is not claimed again "
-            "by it within the attempt cooldown (persisted; include_attempted=true overrides). "
-            "Claims expire after ttl_seconds (default 3600); calling again renews a held claim. "
-            "Two agents cannot hold the same row."
+            "returned by untargeted polls. To re-claim a specific paused row when resuming, "
+            "pass claim_id (in `kind\\nvalue` format, as returned on search_rows items) together "
+            "with include_parked=true (include_parked requires claim_id; skipped, submitted, and "
+            "no_confirm rows are still refused). A row this agent released, or whose claim "
+            "expired, is not claimed again by it within the attempt cooldown (persisted; "
+            "include_attempted=true overrides). Claims expire after ttl_seconds (default 3600); "
+            "calling again renews a held claim. Two agents cannot hold the same row."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agent": {"type": "string"},
                 "include_attempted": {"type": "boolean"},
-                "claim_id": {"type": "string"},
-                "include_parked": {"type": "boolean"},
+                "claim_id": {
+                    "type": "string",
+                    "description": "Target row identifier in `kind\\nvalue` format (from search_rows).",
+                },
+                "include_parked": {
+                    "type": "boolean",
+                    "description": "Allow re-claiming a parked needs_you row; requires claim_id.",
+                },
             },
             "required": ["agent"],
             "additionalProperties": False,
@@ -1028,6 +1057,7 @@ def _call_tool(name: str, arguments: dict) -> dict:
             company=arguments.get("company", ""),
             text=arguments.get("text", ""),
             limit=int(arguments.get("limit", 20)),
+            offset=arguments.get("offset", 0),
         )
     if name == "next_needs_you":
         return next_needs_you(

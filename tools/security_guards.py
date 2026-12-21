@@ -464,9 +464,16 @@ def check_runner_guards(root: Path) -> list[str]:
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
                     doc_nodes.add(id(first.value))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in {"launch", "launch_persistent_context"}:
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {"launch", "launch_persistent_context"}:
                     errors.append(f"{rel}:{node.lineno}: forbidden browser launch() call")
+                if (
+                    (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
+                    or (isinstance(node.func, ast.Name) and node.func.id in {"import_module", "__import__"})
+                ):
+                    if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        if "sync_tracker" in node.args[0].value:
+                            errors.append(f"{rel}:{node.lineno}: forbidden dynamic sync_tracker import")
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if "sync_tracker" in alias.name:
