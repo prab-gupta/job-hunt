@@ -67,8 +67,13 @@ class _GraphFakeCDP:
             self.uploaded.append(Path(raw).name)
             return {"ok": True}
         if tool_name == "take_snapshot":
-            attached = "\n".join(f"attached: {name}" for name in self.uploaded)
-            return f"Page URL: {self.active_url}\n{attached}"
+            attached = "\n".join(f'uid=9_{i} "attached: {name}"' for i, name in enumerate(self.uploaded))
+            return {"text": (
+                f'## Latest page snapshot\nuid=1_0 RootWebArea "Apply" url="{self.active_url}"\n'
+                'uid=1_1 button "Attach Resume/CV" value="No file chosen"\n'
+                'uid=1_2 button "Attach Cover Letter" value="No file chosen"\n'
+                'uid=f1 textbox "Full Name"\nuid=submit-btn button "Submit"\n' + attached
+            )}
         return {"ok": True}
 
 

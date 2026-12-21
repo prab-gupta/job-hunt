@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import base64
 import json
 import re
 import socket
@@ -210,10 +211,22 @@ def fetch_url(url: str) -> str:
         return resp.read(MAX_BYTES).decode("utf-8", errors="replace")
 
 
-def invoke_structured(llm: Any, schema: type[BaseModel], system_msg: str, user_msg: str) -> dict[str, Any]:
-    """Invoke an LLM with structured output when supported and return a plain dict."""
+def invoke_structured(
+    llm: Any, schema: type[BaseModel], system_msg: str, user_msg: str, image_path: Path | str | None = None
+) -> dict[str, Any]:
+    """Invoke an LLM with structured output when supported and return a plain dict.
+
+    `image_path` attaches a PNG as an image content block (screenshot fallback when the page tree was unreadable).
+    """
     runner = llm.with_structured_output(schema) if hasattr(llm, "with_structured_output") else llm
-    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}])
+    content: Any = user_msg
+    if image_path is not None:
+        encoded = base64.b64encode(Path(image_path).read_bytes()).decode("ascii")
+        content = [
+            {"type": "text", "text": user_msg},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}},
+        ]
+    res = runner.invoke([{"role": "system", "content": system_msg}, {"role": "user", "content": content}])
     if isinstance(res, BaseModel):
         return res.model_dump()
     if isinstance(res, dict):

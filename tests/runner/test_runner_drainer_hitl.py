@@ -48,6 +48,29 @@ class _FakeDrainerLLM:
         }
 
 
+# A realistic page tree (chrome-devtools-mcp grammar); symbolic uids match what these tests' fake LLMs return.
+_FORM_SNAPSHOT = "\n".join(
+    [
+        '## Latest page snapshot',
+        'uid=1_0 RootWebArea "Application form for role"',
+        'uid=1_1 button "Attach Resume/CV" value="No file chosen"',
+        'uid=1_2 button "Attach Cover Letter" value="No file chosen"',
+        'uid=pw textbox "Password"',
+        'uid=otp-input textbox "Verification code"',
+        'uid=name-input textbox "Full Name"',
+        'uid=f-name textbox "Full Name"',
+        'uid=n1 textbox "Full Name"',
+        'uid=li-input textbox "LinkedIn"',
+        'uid=f-li textbox "LinkedIn"',
+        'uid=btn-submit button "Submit application"',
+        'uid=btn-apply button "Apply"',
+        'uid=submit-1 button "Submit"',
+        'uid=btn-1 button "Submit"',
+        '',
+    ]
+)
+
+
 class _FakeCDP:
     """Minimal fake chrome-devtools MCP tracking uploaded files, fills, navigations, and clicks."""
 
@@ -73,10 +96,8 @@ class _FakeCDP:
             self.uploaded.append(Path(raw).name)
             return {"ok": True}
         if tool_name == "take_snapshot":
-            if self.include_uploaded_in_snapshot:
-                attached = "\n".join(f"attached: {name}" for name in self.uploaded)
-                return f"Application form for role\n{attached}"
-            return "Application form for role\n(no file attached)"
+            attached = "\n".join(f'uid=9_{i} "attached: {name}"' for i, name in enumerate(self.uploaded)) if self.include_uploaded_in_snapshot else 'uid=9_0 "(no file attached)"'
+            return {"text": _FORM_SNAPSHOT + attached}
         return {"ok": True}
 
 
@@ -304,6 +325,8 @@ def test_drainer_happy_path_with_login_otp_and_conditional_cover_letter(
     assert any(name.startswith("cv_") for name in fake_cdp.uploaded)
     assert any(name.startswith("cover_") for name in fake_cdp.uploaded)
     assert ("click", {"uid": "btn-submit"}) in fake_cdp.calls
+    uploads = [a for n, a in fake_cdp.calls if n == "upload_file"]
+    assert uploads and all(a.get("uid") in {"1_1", "1_2"} for a in uploads)  # real file-input uids, never uid-less
 
     rows = tracker.call("search_rows", company="Northwind Robotics", limit=5)["rows"]
     assert rows[0]["status"] == "needs_you"
@@ -603,6 +626,7 @@ def test_drainer_interrupt_releases_lease_and_claim_then_refreshes_expired_doc_g
             "cover_letter_required": False,
             "fields": [{"name": "full_name", "label": "Full Name", "required": True, "value": "Avery Synthwell"}],
             "answer_bank": {},
+            "submit_uid": "btn-submit",
             "active_url": row_url,
         }
 
