@@ -98,5 +98,23 @@ class TrackerToolTable(unittest.TestCase):
         self.assertEqual(table, {tool["name"] for tool in server.TOOLS})
 
 
+class NeedsYouPolling(unittest.TestCase):
+    """Drainer and coordinator poll tracker state; they never work the markdown view as a list."""
+
+    SKILLS = (".agents/skills/needs-you-drainer/SKILL.md", ".agents/skills/coordinator/SKILL.md")
+    WORK_LIST = re.compile(r"from the top|work\s+`?docs/needs-you\.md`?", re.I)
+
+    def test_skills_do_not_use_view_as_work_list(self):
+        for rel in self.SKILLS:
+            text = (REPO / rel).read_text(encoding="utf-8")
+            self.assertIsNone(self.WORK_LIST.search(text), rel)
+            self.assertIn("next_needs_you", text, rel)
+
+    def test_drainer_names_stats_and_compact_search(self):
+        text = (REPO / ".agents/skills/needs-you-drainer/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`stats`", text)
+        self.assertIn("compact=true", text)
+
+
 if __name__ == "__main__":
     unittest.main()
