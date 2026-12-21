@@ -202,6 +202,41 @@ def acquire_browser_slot(
             BROWSER_SEMAPHORE.release()
 
 
+_INTERACTIVE_ROLES = frozenset({
+    "textbox", "searchbox", "combobox", "listbox", "option", "checkbox", "radio", "button",
+    "link", "spinbutton", "slider", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
+})
+_SNAPSHOT_ROLE_RE = re.compile(r"^\s*uid=\S+\s+([\w-]+)")
+_SNAPSHOT_KEEP_RE = re.compile(
+    r"alert|error|invalid|required|captcha|recaptcha|hcaptcha|verify you are human|security check|"
+    r"upload|attached|application received|thank you|submitted|confirmation",
+    re.IGNORECASE,
+)
+
+
+def compact_snapshot(raw: str) -> str:
+    """Keep interactive controls (with their uids), their StaticText label, and alert/upload/confirmation lines.
+
+    Falls back to the full snapshot when no interactive control survives, so the LLM never sees an empty form.
+    """
+    lines = (raw or "").splitlines()
+    keep: set[int] = set()
+    interactive = 0
+    for i, line in enumerate(lines):
+        m = _SNAPSHOT_ROLE_RE.match(line)
+        role = m.group(1).lower() if m else ""
+        if role in _INTERACTIVE_ROLES:
+            interactive += 1
+            keep.add(i)
+            if i > 0 and _SNAPSHOT_ROLE_RE.match(lines[i - 1]) and _SNAPSHOT_ROLE_RE.match(lines[i - 1]).group(1).lower() == "statictext":
+                keep.add(i - 1)
+        elif _SNAPSHOT_KEEP_RE.search(line):
+            keep.add(i)
+    if not interactive:
+        return raw
+    return "\n".join(lines[i] for i in sorted(keep))
+
+
 class ConstrainedBrowserSession:
     """Wraps `chrome-devtools` MCP calls to prevent local file reads, un-staged uploads, and premature submits."""
 
@@ -235,9 +270,11 @@ class ConstrainedBrowserSession:
                 raise PermissionError(f"upload_file path must be a staged file under {self._uploads_dir}: {raw_path!r}")
         return self.cdp.call_tool(tool_name, args)
 
-    def snapshot_framed(self) -> str:
-        raw = self.call_safe("take_snapshot", {})
-        return config.frame_untrusted(str(raw), source=self.posting_url)
+    def snapshot_framed(self, compact: bool = True) -> str:
+        raw = str(self.call_safe("take_snapshot", {}))
+        if compact:
+            raw = compact_snapshot(raw)
+        return config.frame_untrusted(raw, source=self.posting_url)
 
     def fill_field(self, *, uid: str, value: str, active_url: str) -> Any:
         if PASSWORD_SENTINEL in value:
