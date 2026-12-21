@@ -155,6 +155,52 @@ class BootstrapTests(unittest.TestCase):
                 )
             self.assertEqual(res["exit_code"], 0, res["report"])
 
+    def test_bootstrap_ide_mode_exits_zero_without_llm_api_keys(self) -> None:
+        from runner import bootstrap
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            home = Path(tmp) / "home"
+            repo.mkdir()
+            (home / ".gemini/antigravity").mkdir(parents=True)
+            _seed_minimal_repo(repo)
+            (home / ".gemini/antigravity/mcp_config.json").write_text(
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "gmail": {"command": "gmail-mcp", "args": []},
+                            "chrome-devtools": {"command": "chrome-devtools-mcp", "args": []},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            shutil.copy(ROOT / "tests/harness/synthetic_profile.json", repo / "config/profile.json")
+            (repo / ".env").write_text(
+                "CDP_URL=http://127.0.0.1:9222\nCANDIDATE_EMAIL=avery@example.com\n",
+                encoding="utf-8",
+            )
+            os.chmod(repo / ".env", 0o600)
+
+            clean_env = {k: v for k, v in os.environ.items() if k not in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}}
+            with (
+                mock.patch.dict(os.environ, clean_env, clear=True),
+                mock.patch.object(bootstrap, "_which", return_value="/usr/bin/tool"),
+                mock.patch.object(bootstrap, "_probe_cdp", return_value=(True, "Chrome CDP reachable")),
+                mock.patch.object(bootstrap, "_run_readiness", return_value=(True, "readiness ok")),
+            ):
+                res = bootstrap.run_doctor(
+                    root=repo,
+                    home=home,
+                    apply_mcp=False,
+                    yes=False,
+                    run_readiness=True,
+                    probe_cdp=True,
+                )
+            self.assertEqual(res["exit_code"], 0, res["report"])
+            self.assertIn("optional in coding-IDE mode", res["report"])
+            self.assertNotIn("Runner LLM API key", {name for name, _ok, _d in res["checks"]})
+
     def test_iter_harness_mcp_servers_reads_claude_and_cursor_user_configs(self) -> None:
         from runner import bootstrap
 

@@ -471,9 +471,12 @@ def run_doctor(
         or os.environ.get("ANTHROPIC_API_KEY")
         or os.environ.get("OPENAI_API_KEY")
     )
-    checks.append(("Runner LLM API key", llm_ok, "configured in .env or env" if llm_ok else "set ANTHROPIC_API_KEY or OPENAI_API_KEY in .env"))
-    if not llm_ok:
-        checklist.append("Set ANTHROPIC_API_KEY or OPENAI_API_KEY and RUNNER_MODEL in .env.")
+    if llm_ok:
+        checks.append(("Runner LLM API key", True, "configured in .env or env"))
+    else:
+        warnings.append(
+            "Runner LLM API key not set in .env (optional in coding-IDE mode; set ANTHROPIC_API_KEY or OPENAI_API_KEY if using python -m runner.cli)"
+        )
 
     cdp_url = env_map.get("CDP_URL") or os.environ.get("CDP_URL") or "http://127.0.0.1:9222"
     if probe_cdp:
