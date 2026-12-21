@@ -766,3 +766,128 @@ def test_auditor_prefilter_constants_match_tracker_server() -> None:
     assert set(auditor._FREE_MAIL_DOMAINS) == set(server.FREE_MAIL_DOMAINS)
     assert set(auditor._ATS_DOMAINS) == set(server.ATS_DOMAINS)
     assert set(auditor._COMPANY_SUFFIXES) == set(server.COMPANY_SUFFIXES)
+
+
+# --- live chrome-devtools-mcp snapshots (captured 2026-12-21 from public Lever/Ashby pages) ---
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_compact_snapshot_on_live_lever_form_keeps_every_control_and_label() -> None:
+    import re
+
+    from runner.nodes import browser
+
+    raw = (FIXTURES / "live_snapshot_lever_form.txt").read_text(encoding="utf-8")
+    out = browser.compact_snapshot(raw)
+    control = re.compile(r"^\s*uid=\S+ (textbox|combobox|checkbox|button|option)\b", re.M)
+    assert control.findall(raw) == control.findall(out)  # no form control lost
+    for must in ("SUBMIT APPLICATION", "right to work in the location", "WORK ELIGIBILITY",
+                 "Which City are you currently located in?", "Resume/CV: No file chosen"):
+        assert must in out
+    assert len(out) < len(raw)
+
+
+@pytest.mark.parametrize("name", ["lever_404", "ashby_not_found"])
+def test_compact_snapshot_on_live_dead_posting_returns_full_page(name: str) -> None:
+    from runner.nodes import browser
+
+    raw = (FIXTURES / f"live_snapshot_{name}.txt").read_text(encoding="utf-8")
+    assert browser.compact_snapshot(raw) == raw  # no form controls -> inspect LLM sees the closed-job text
+
+
+def test_snapshot_text_unwraps_mcp_envelope_so_tree_keeps_its_lines() -> None:
+    from runner.nodes import browser
+
+    raw = (FIXTURES / "live_snapshot_lever_form.txt").read_text(encoding="utf-8")
+    assert browser.snapshot_text({"text": raw}) == raw
+    assert "\\n" not in browser.snapshot_text({"text": raw})  # a str(dict) repr would escape newlines
+    assert browser.snapshot_text("plain") == "plain"
+
+
+# --- chrome-devtools-mcp servers that require `pageId` on page-scoped tools ---
+
+_PAGES_TEXT = (
+    "## Pages\n"
+    "1: Other tab (https://example.com/other)\n"
+    "2: Apply (https://jobs.lever.co/acme/1/apply) [selected]\n"
+)
+
+
+class _PageIdCDP:
+    """Strict fake: page-scoped tools fail validation without `pageId`, like chrome-devtools-mcp@latest."""
+
+    def __init__(self, pages_text: str = _PAGES_TEXT) -> None:
+        self.pages_text = pages_text
+        self.calls: list[tuple[str, dict]] = []
+
+    def call_tool(self, name: str, args: dict | None = None):
+        from runner.mcp_clients import McpUnavailableError
+
+        args = dict(args or {})
+        self.calls.append((name, args))
+        if name == "list_pages":
+            return {"text": self.pages_text}
+        if "pageId" not in args:
+            raise McpUnavailableError(
+                f"chrome-devtools tool {name!r} error: Invalid arguments for tool {name}: pageId: expected number, received undefined"
+            )
+        return {"text": "ok"}
+
+
+def _page_session(cdp, tmp_path: Path):
+    from runner.nodes import browser
+
+    session = browser.ConstrainedBrowserSession.__new__(browser.ConstrainedBrowserSession)
+    session.cdp = cdp
+    session.posting_url = "https://jobs.lever.co/acme/1/apply"
+    session.root = tmp_path
+    session._uploads_dir = (tmp_path / "browser_sandbox/uploads").resolve()
+    return session
+
+
+def test_page_scoped_tool_retries_with_selected_page_id_and_remembers(tmp_path: Path) -> None:
+    cdp = _PageIdCDP()
+    session = _page_session(cdp, tmp_path)
+    session.call_safe("take_snapshot", {})
+    session.call_safe("fill", {"uid": "1_5", "value": "x"})
+    snaps = [a for n, a in cdp.calls if n == "take_snapshot"]
+    assert snaps == [{}, {"pageId": 2}]  # first call learned the requirement, the retry targets the selected tab
+    fills = [a for n, a in cdp.calls if n == "fill"]
+    assert fills == [{"uid": "1_5", "value": "x", "pageId": 2}]  # no wasted failing call after learning
+    assert sum(1 for n, _ in cdp.calls if n == "list_pages") == 1  # tab id cached
+
+
+def test_page_id_falls_back_to_posting_url_tab_then_first(tmp_path: Path) -> None:
+    from runner.nodes import browser
+
+    text = "1: A (https://a.example/x)\n2: B (https://jobs.lever.co/acme/1/apply#top)\n"
+    assert browser._extract_page_id({"text": text}, "https://jobs.lever.co/acme/1/apply") == 2
+    assert browser._extract_page_id({"text": "7: A (https://a.example/x)\n"}, "https://other") == 7
+    assert browser._extract_page_id({"text": ""}, "https://other") is None
+    assert browser._extract_page_id({"pages": [{"pageId": 3, "url": "u", "selected": True}]}) == 3
+
+
+def test_navigate_resets_cached_page_id_and_upload_path_is_translated(tmp_path: Path) -> None:
+    cdp = _PageIdCDP()
+    session = _page_session(cdp, tmp_path)
+    staged = tmp_path / "browser_sandbox/uploads/cv.pdf"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"%PDF-1.4")
+    session.call_safe("navigate_page", {"url": "https://jobs.lever.co/acme/1/apply"})
+    session.call_safe("upload_file", {"filePath": str(staged), "uid": "1_29"})
+    up = [a for n, a in cdp.calls if n == "upload_file"][-1]
+    assert up["filePaths"] == [str(staged)] and "filePath" not in up and up["pageId"] == 2
+    assert sum(1 for n, _ in cdp.calls if n == "list_pages") == 2  # re-resolved after navigate_page
+
+
+def test_unrelated_mcp_errors_are_not_swallowed_by_page_id_retry(tmp_path: Path) -> None:
+    from runner.mcp_clients import McpUnavailableError
+
+    class Boom(_PageIdCDP):
+        def call_tool(self, name, args=None):
+            raise McpUnavailableError("chrome-devtools tool 'take_snapshot' error: browser crashed")
+
+    session = _page_session(Boom(), tmp_path)
+    with pytest.raises(McpUnavailableError, match="crashed"):
+        session.call_safe("take_snapshot", {})

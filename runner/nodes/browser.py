@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 from runner import config, guards
 from runner.env import ROOT, RunnerEnvConfig
-from runner.mcp_clients import ChromeDevtoolsMcpClient, GmailMcpClient
+from runner.mcp_clients import ChromeDevtoolsMcpClient, GmailMcpClient, McpUnavailableError
 from runner.nodes import auditor
 
 PASSWORD_SENTINEL = "<<JOBS_ACCOUNT_PASSWORD>>"
@@ -137,6 +137,37 @@ def _verify_otp_sender(sender: str, company: str) -> bool:
     return bool((token and token in labels) or _domain_in(domain, _ATS_DOMAINS))
 
 
+_PAGE_LINE_RE = re.compile(r"^\s*(\d+):\s*(.*)$")
+
+
+def _extract_page_id(result: Any, posting_url: str = "") -> int | None:
+    """Pick the tab id from a `list_pages` reply: the selected tab, else the posting URL's tab, else the first."""
+    pages: list[tuple[int, str, bool]] = []
+    if isinstance(result, dict) and isinstance(result.get("pages"), list):
+        for page in result["pages"]:
+            if isinstance(page, dict):
+                pid = page.get("pageId", page.get("id"))
+                if isinstance(pid, int) and not isinstance(pid, bool):
+                    pages.append((pid, str(page.get("url") or ""), bool(page.get("selected") or page.get("isSelected"))))
+    else:
+        text = result.get("text") if isinstance(result, dict) else str(result)
+        for line in str(text or "").splitlines():
+            m = _PAGE_LINE_RE.match(line)
+            if m:
+                url = _URL_RE.search(m.group(2))
+                pages.append((int(m.group(1)), url.group(0) if url else "", "[selected]" in line.lower()))
+    if not pages:
+        return None
+    for pid, _url, selected in pages:
+        if selected:
+            return pid
+    target = posting_url.split("#", 1)[0]
+    for pid, url, _sel in pages:
+        if target and url.split("#", 1)[0] == target:
+            return pid
+    return pages[0][0]
+
+
 def _extract_selected_page_url(result: Any) -> str:
     if isinstance(result, dict):
         pages = result.get("pages")
@@ -206,39 +237,58 @@ _INTERACTIVE_ROLES = frozenset({
     "textbox", "searchbox", "combobox", "listbox", "option", "checkbox", "radio", "button",
     "link", "spinbutton", "slider", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
 })
-_SNAPSHOT_ROLE_RE = re.compile(r"^\s*uid=\S+\s+([\w-]+)")
+# chrome-devtools-mcp lines look like `uid=1_12 combobox ... value="x"`; text nodes carry no role: `uid=1_11 "Label"`.
+_SNAPSHOT_ROLE_RE = re.compile(r'^\s*uid=\S+\s+(?:([A-Za-z][\w-]*)|")')
 _SNAPSHOT_KEEP_RE = re.compile(
     r"alert|error|invalid|required|captcha|recaptcha|hcaptcha|verify you are human|security check|"
     r"upload|attached|application received|thank you|submitted|confirmation|"
     r"own words|\bAI\b|ChatGPT|generative|artificial intelligence|payment|credit card|passport|visa|sponsorship|"
-    r"turnstile|cloudflare|challenge|not a robot|human verification|verification code|one-time|\botp\b|sign in|log in|password|no longer|unavailable|closed|expired|not accepting",
+    r"turnstile|cloudflare|challenge|not a robot|human verification|verification code|one-time|\botp\b|"
+    r"sign in|log in|password|no longer|unavailable|closed|expired|not accepting",
     re.IGNORECASE,
 )
 # Roles that count as a real form (links alone must not defeat the full-snapshot fallback).
 _FORM_ROLES = _INTERACTIVE_ROLES - {"link", "menuitem", "menuitemcheckbox", "menuitemradio"}
+# Structural/alert roles always kept: section titles and banners the inspect LLM must see.
+_STRUCTURE_ROLES = frozenset({"heading", "form", "dialog", "alert", "alertdialog", "status", "iframe", "legend", "group", "radiogroup"})
+_LABEL_LOOKBACK = 3
+
+
+def _snapshot_role(line: str) -> str:
+    m = _SNAPSHOT_ROLE_RE.match(line)
+    if not m:
+        return ""
+    return (m.group(1) or "statictext").lower()
+
+
+def snapshot_text(raw: Any) -> str:
+    """Unwrap the MCP client's `{"text": ...}` envelope; a stringified dict would collapse the tree onto one line."""
+    if isinstance(raw, dict) and "text" in raw:
+        return str(raw["text"])
+    return str(raw)
 
 
 def compact_snapshot(raw: str) -> str:
-    """Keep interactive controls (with their uids), their StaticText label, and alert/upload/confirmation lines.
+    """Keep form controls (with uids), the text nodes that label them, headings/banners, and alert/upload/confirmation lines.
 
-    Falls back to the full snapshot when no interactive control survives, so the LLM never sees an empty form.
+    Falls back to the full snapshot when no form control survives (closed posting, login wall, link-only page).
     """
     lines = (raw or "").splitlines()
     keep: set[int] = set()
     form_controls = 0
     for i, line in enumerate(lines):
-        m = _SNAPSHOT_ROLE_RE.match(line)
-        role = m.group(1).lower() if m else ""
+        role = _snapshot_role(line)
         if role in _INTERACTIVE_ROLES:
             form_controls += role in _FORM_ROLES
             keep.add(i)
-            # question/label context: up to 2 preceding non-interactive lines that carry a quoted name
-            for j in (i - 1, i - 2):
-                if j >= 0 and j not in keep and '"' in lines[j]:
-                    mj = _SNAPSHOT_ROLE_RE.match(lines[j])
-                    if mj and mj.group(1).lower() not in _INTERACTIVE_ROLES:
-                        keep.add(j)
-        elif _SNAPSHOT_KEEP_RE.search(line):
+            # question/label context: walk back over non-control lines (text nodes, headings) up to the lookback
+            for j in range(i - 1, max(i - 1 - _LABEL_LOOKBACK, -1), -1):
+                rj = _snapshot_role(lines[j])
+                if rj in _INTERACTIVE_ROLES:
+                    break
+                if rj in ("statictext", "heading", "group", "legend", "radiogroup"):
+                    keep.add(j)
+        elif role in _STRUCTURE_ROLES or _SNAPSHOT_KEEP_RE.search(line):
             keep.add(i)
     if not form_controls:
         return raw
@@ -247,6 +297,10 @@ def compact_snapshot(raw: str) -> str:
 
 class ConstrainedBrowserSession:
     """Wraps `chrome-devtools` MCP calls to prevent local file reads, un-staged uploads, and premature submits."""
+
+    # Newer chrome-devtools-mcp servers require `pageId` on page-scoped tools; learned from the first rejection.
+    _needs_page_id = False
+    _page_id: int | None = None
 
     def __init__(
         self,
@@ -276,10 +330,40 @@ class ConstrainedBrowserSession:
             resolved = Path(raw_path).resolve()
             if not resolved.is_relative_to(self._uploads_dir) or not resolved.is_file():
                 raise PermissionError(f"upload_file path must be a staged file under {self._uploads_dir}: {raw_path!r}")
-        return self.cdp.call_tool(tool_name, args)
+        result = self._cdp_call(tool_name, args)
+        if tool_name == "navigate_page":
+            self._page_id = None  # the tab list may have changed; re-resolve on next use
+        return result
+
+    def _resolve_page_id(self) -> int:
+        if self._page_id is None:
+            self._page_id = _extract_page_id(self.cdp.call_tool("list_pages", {}), self.posting_url)
+        if self._page_id is None:
+            raise McpUnavailableError("chrome-devtools list_pages returned no pages to target")
+        return self._page_id
+
+    def _with_page_id(self, tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        out = {**args, "pageId": self._resolve_page_id()}
+        if tool_name == "upload_file" and "filePath" in out and "filePaths" not in out:
+            out["filePaths"] = [out.pop("filePath")]
+        return out
+
+    def _cdp_call(self, tool_name: str, args: dict[str, Any]) -> Any:
+        """Call the MCP tool; adapt to servers that require `pageId` (learned from the first rejection)."""
+        if tool_name in ("list_pages", "new_page") or "pageId" in args:
+            return self.cdp.call_tool(tool_name, args)
+        if self._needs_page_id:
+            return self.cdp.call_tool(tool_name, self._with_page_id(tool_name, args))
+        try:
+            return self.cdp.call_tool(tool_name, args)
+        except McpUnavailableError as exc:
+            if "pageId" not in str(exc):
+                raise
+            self._needs_page_id = True
+            return self.cdp.call_tool(tool_name, self._with_page_id(tool_name, args))
 
     def snapshot_framed(self, compact: bool = True) -> str:
-        raw = str(self.call_safe("take_snapshot", {}))
+        raw = snapshot_text(self.call_safe("take_snapshot", {}))
         if compact:
             raw = compact_snapshot(raw)
         return config.frame_untrusted(raw, source=self.posting_url)
@@ -321,7 +405,7 @@ class ConstrainedBrowserSession:
             receipt_ids=receipt_ids,
             cover_letter_required=cover_letter_required,
         )
-        return self.cdp.call_tool("click", {"uid": submit_uid})
+        return self._cdp_call("click", {"uid": submit_uid})
 
 
 def fetch_otp_from_gmail(gmail: GmailMcpClient | Any, *, company: str, candidate_email: str) -> str:
