@@ -108,11 +108,13 @@ Also read `cv/main_example.tex` and one existing `cover_letters/cover_*.tex` as 
 - Any mention of agentic coding or AI tooling must reference **Claude Code** by name.
 - Whenever the application form exposes a cover-letter field (required or optional), a cover letter is written and gated.
 
-Write both files to disk. Keep the exact text of both in working memory - you will pass them inline to the reviewer in Step 3 and revise them in Step 4 without re-reading.
+Write both files to disk. Keep the exact text of both in working memory - pass them inline to the reviewer in Step 3 if it runs, and revise them in Step 4 without re-reading.
 
 ---
 
 ## Step 3: REVIEWER - Research & Critique
+
+**Opt-in.** Run this step only if the user asked for a review (a flag, or they said "review") **or** the Step 1 overall fit score is **75+** (the Strong Fit band in `04-job-evaluation.md`, the existing high-priority cutoff). Otherwise print one line `reviewer skipped (not requested / below priority threshold)` and go to Step 4. The Step 2 Grounding Audit and Step 5 gate run either way.
 
 Use the **Agent tool** to spawn a `general-purpose` reviewer agent. The reviewer gets a fresh context, so pass the drafts **inline in the prompt**. Scope its reads to content-critique essentials only.
 
@@ -199,6 +201,8 @@ Return Part A and Part B together as a single structured message.
 
 ## Step 4: DRAFTER - Revise Based on Feedback
 
+If Step 3 was skipped, or the reviewer returned no Part A edits and no Part B items, there is nothing to apply: the Step 2 files on disk are final. Go to Step 5.
+
 1. **Apply Part A directly with the Edit tool.** Do NOT re-read the draft files. Skip any edit whose rationale would require fabricating content.
 2. **Apply Part B** using judgment, walking through every category:
    - **Missed keywords/requirements:** add where it fits naturally; prefer experience bullets over the profile statement.
@@ -267,18 +271,33 @@ An ATS parser reads the PDF's embedded **text layer**, not the rendered page. Th
 cd cv && pdftotext -layout -enc UTF-8 main_<company>_<role>.pdf main_<company>_<role>.txt
 ```
 
-Read the `.txt` file.
+Do **not** Read the whole `.txt`. Check it mechanically and report only failures and misses. `tools/verify_pdf.py` (inside `doc_gate`) already asserts the page count, a non-empty text layer and the required strings; this step checks what it does not.
 
-**2. Parseability checks:**
+**2. Parseability checks (grep, not Read):**
 
-- [ ] **Text extracted**, with no `(cid:NNN)` markers, no `�` replacement characters, no missing runs
-- [ ] **Email and phone survive as literal text.** Icon-font glyph names are harmless noise, but the actual address and digits must be present
-- [ ] **Reading order matches visual order** - headings in the same sequence, no interleaved sections
-- [ ] **Dates recognizable** - each role and degree has its years in the extraction
+```bash
+T=main_<company>_<role>.txt
+grep -c '(cid:' "$T"; grep -c $'\xef\xbf\xbd' "$T"        # both must be 0
+grep -cF "<email from config/profile.json>" "$T"          # must be >= 1
+grep -cF "<phone from config/profile.json>" "$T"          # must be >= 1
+grep -n -i -F -e "<Section 1>" -e "<Section 2>" "$T"      # heading line numbers must increase in .tex order
+grep -cE "<each role's start year>|<end year>" "$T"       # years present per role/degree (one check per entry)
+```
 
-Failures are template-level: fix in the `.tex` source, then re-run 5a-5c and re-extract.
+- [ ] **Text extracted**: zero `(cid:NNN)` markers and zero `�` replacement characters. Missing runs show up as an unmatched keyword or date in the checks below
+- [ ] **Email and phone survive as literal text** (the grep counts above)
+- [ ] **Reading order matches visual order** (heading line numbers increase)
+- [ ] **Dates recognizable** (each role and degree year matches at least once)
 
-**3. Keyword coverage.** Reuse the keyword list from Step 1. Match each keyword against the extracted text **in the posting's language** (a concept covered in the CV's own language counts as synonym-only; note the language difference). Report:
+Report only the failing lines. Failures are template-level: fix in the `.tex` source, then re-run 5a-5c and re-extract.
+
+**3. Keyword coverage (keyword-diff).** Reuse the keyword list from Step 1. Write them one per line to a temp `keywords.txt`, then check each one against the extracted text **in the posting's language**, case-insensitively, and report only the misses:
+
+```bash
+while IFS= read -r k; do grep -qiF -- "$k" "$T" || echo "MISS: $k"; done < keywords.txt
+```
+
+A hit is `covered`; a miss is then judged by hand for `synonym-only` versus `missing`. (A concept covered in the CV's own language counts as synonym-only; note the language difference.) Report the table for misses only:
 
 | Keyword | Priority | Status | Note |
 |---------|----------|--------|------|
@@ -289,7 +308,7 @@ Failures are template-level: fix in the `.tex` source, then re-run 5a-5c and re-
 - **missing (have it)** - the profile shows the skill but the CV never says it: add it where it fits naturally, then re-run 5a-5c.
 - **missing (gap)** - a genuine gap: leave it missing. **Never stuff keywords.** A gap is acknowledged in the cover letter's framing.
 
-**4. Clean up:** delete the extracted `.txt` file.
+**4. Clean up:** delete the extracted `.txt` and the temp `keywords.txt`.
 
 ### 5e. Clean up build artifacts
 
@@ -299,7 +318,7 @@ After the final clean compile, delete intermediate build files (`.aux`/`.log`/`.
 
 ## Step 6: Present Final Output
 
-Run the full verification checklist now - this is the **only** verification pass. Re-read both files once to confirm final state on disk.
+Run the full verification checklist now - this is the **only** verification pass. Re-read a file only if it changed after Step 4's revisions or Step 5's compile; otherwise rely on the Step 5 `doc_gate` receipts for its final state.
 
 ### Verification Checklist
 

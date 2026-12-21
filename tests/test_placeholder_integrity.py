@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,15 +58,40 @@ def tracked_text_files():
         yield rel, data.decode("utf-8", "replace")
 
 
-def live_name_tokens():
+def live_name_tokens(root: Path = ROOT):
     try:
-        name = json.loads((ROOT / "config/profile.json").read_text())["candidate"]["name"]
+        name = json.loads((root / "config/profile.json").read_text())["candidate"]["name"]
     except (OSError, KeyError, ValueError, TypeError):
+        return set()
+    try:
+        example_name = json.loads((root / "config/profile.example.json").read_text())["candidate"]["name"]
+    except (OSError, KeyError, ValueError, TypeError):
+        example_name = ""
+    if not isinstance(name, str) or not name.strip() or (
+        isinstance(example_name, str) and name.strip().lower() == example_name.strip().lower()
+    ):
         return set()
     return {t.lower() for t in TOKEN.findall(name) if len(t) > 2}
 
 
 class PlaceholderIntegrity(unittest.TestCase):
+    def test_live_name_tokens_ignores_unmodified_example_name_and_keeps_real_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            (root / "config/profile.example.json").write_text(
+                json.dumps({"candidate": {"name": "Jane Doe"}}), encoding="utf-8"
+            )
+            (root / "config/profile.json").write_text(
+                json.dumps({"candidate": {"name": "jane doe "}}), encoding="utf-8"
+            )
+            self.assertEqual(live_name_tokens(root), set())
+
+            (root / "config/profile.json").write_text(
+                json.dumps({"candidate": {"name": "Avery Synthwell"}}), encoding="utf-8"
+            )
+            self.assertEqual(live_name_tokens(root), {"avery", "synthwell"})
+
     def test_no_personal_data_in_tracked_files(self):
         live = live_name_tokens()
         problems = []

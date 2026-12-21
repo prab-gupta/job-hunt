@@ -66,8 +66,11 @@ Clone the repository and run the setup script:
 ```bash
 git clone https://github.com/<owner>/job-hunt.git
 cd job-hunt
-./setup.sh
+./setup.sh            # stdlib skill-only setup
+./bootstrap.sh        # optional: one-shot cross-harness doctor + uv sync for runner/
 ```
+
+`bootstrap.sh` checks Python 3.11+ and `uv`, syncs `pyproject.toml` (`runner` and `dev` groups), runs `setup.sh`, hardens `.env` to `0600`, optionally merges `tracker` MCP into Codex/Antigravity user configs (`--apply-mcp`), emits a neutral `zcode` snippet, runs `scripts/verify_readiness.py`, and prints any remaining human-only checklist items.
 
 `setup.sh` will:
 - Check required system binaries (python3, tectonic, xelatex, pdfinfo).
@@ -157,17 +160,21 @@ Tools: `stats`, `search_rows`, `next_needs_you`, `add_row`, `update_row`, `relea
 ├── cv/main_example.tex      # Standalone moderncv example (CI smoke)
 ├── job_scraper/             # Scraper state folder (contents gitignored)
 ├── mcp/tracker-server/      # server.py, test_tracker.py, README.md
+├── runner/                  # Optional LangGraph second runner + cross-harness bootstrap.py
 ├── scripts/
 │   ├── apply_easy_apply.js  # LinkedIn Easy Apply upload helper
 │   ├── generate_canonical_cv.py # Tailoring JSON + profile -> CV .tex -> doc_gate
 │   └── verify_readiness.py  # One-pass readiness check
 ├── templates/               # applications_template.csv, templates/cv/ats_clean/ (CV template), README.md
-├── tests/                   # Root unittest suite + apply_easy_apply.test.js; tests/harness/ = offline trials
+├── tests/                   # Root unittest suite + apply_easy_apply.test.js; tests/harness/ = offline trials;
+│                            # tests/runner/ = pytest runner suite; tests/evals/ = opt-in DeepEval suite
 ├── tools/                   # posting_guard, hard_gates, doc_gate, verify_pdf, browser_guard,
 │                            # security_guards, lint_skills, sync_skills, check_framework_version,
 │                            # check_upstream_updates, upstream_triage, robots_check,
 │                            # convert_salary_excel (+ README_SALARY_TOOL.md)
+├── pyproject.toml           # Python 3.11+ packaging and optional runner/dev/evals groups (uv.lock)
 ├── salary_lookup.py         # Salary lookup CLI
+├── bootstrap.sh             # Cross-harness one-shot bootstrap and doctor entrypoint
 ├── setup.sh                 # Bootstrap: .env, profile, tracker CSVs, CLI deps
 ├── AGENTS.md                # Agent operating rules (entry point for every IDE)
 ├── AGENT-INSTRUCTIONS.md    # Policy: tracker router, status contract, standing rules
@@ -191,6 +198,8 @@ python3 tools/lint_skills.py                     # skill frontmatter, .agents vs
 python3 tools/check_framework_version.py         # methodology edits bump framework_version (--base REF or CHECK_BASE_REF)
 python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'   # tracker MCP rules and receipts
 python3 -m unittest discover -s tests            # root tests: gates, browser guard, packaging, docs freshness, harness
+uv run --group dev --group runner pytest         # full pytest suite including runner/ and HITL tests (-m "not eval")
+uv run --group evals --group runner pytest -m eval   # opt-in local Ollama DeepEval suite (never in CI)
 node --test tests/apply_easy_apply.test.js       # Easy Apply upload guard
 python3 tests/harness/run_trials.py --trials 3   # headless trials (below)
 (cd .agents/skills/linkedin-search/cli && bun run typecheck && bun run test)   # repeat for each *-search CLI

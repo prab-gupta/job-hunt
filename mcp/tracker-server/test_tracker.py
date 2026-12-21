@@ -259,6 +259,113 @@ class ParkedAndAttemptedTests(unittest.TestCase):
         line = next(line for line in text.splitlines() if "Parky" in line)
         self.assertIn("parked question", line)
 
+    def test_next_needs_you_targeted_claim_id_reclaims_paused_row(self) -> None:
+        server.add_row(
+            {
+                "company": "Orbital",
+                "role": "AI Engineer",
+                "url": "https://example.com/jobs/orbital",
+                "source": "test",
+                "status": "needs_you",
+                "blocker": "other",
+                "notes": "open",
+            },
+            "sweeper",
+            root=self.root,
+        )
+        # Claim existing autonomous rows first so runner-2 picks Orbital.
+        server.next_needs_you("runner-1", root=self.root)
+        server.next_needs_you("runner-1b", root=self.root)
+        orbital_claim = server.next_needs_you("runner-2", root=self.root)
+        self.assertEqual(orbital_claim["row"]["company"], "Orbital")
+        claim_id = orbital_claim["claim"]["id"]
+        # Pause: update blocker to captcha and release claim (which adds a cooldown attempt).
+        server.update_row(
+            match_url="https://example.com/jobs/orbital",
+            patch={"blocker": "captcha", "notes": "solve captcha at portal"},
+            actor="needs-you-drainer",
+            root=self.root,
+        )
+        server.release_claim("runner-2", claim_id, root=self.root)
+        # Untargeted next_needs_you cannot pick the captcha row.
+        self.assertIsNone(server.next_needs_you("runner-3", root=self.root)["row"])
+        # Targeted resume with claim_id + include_attempted + include_parked re-claims Orbital.
+        resumed = server.next_needs_you(
+            "runner-2",
+            root=self.root,
+            include_attempted=True,
+            claim_id=claim_id,
+            include_parked=True,
+        )
+        self.assertEqual(resumed["row"]["company"], "Orbital")
+        self.assertEqual(resumed["claim"]["id"], claim_id)
+        # Targeted claim_id still refuses skipped/submitted/no_confirm rows.
+        server.update_row(
+            match_url="https://example.com/jobs/orbital",
+            patch={"status": "skipped", "notes": "not_a_fit: closed"},
+            actor="needs-you-drainer",
+            root=self.root,
+        )
+        refused = server.next_needs_you(
+            "runner-2",
+            root=self.root,
+            include_attempted=True,
+            claim_id=claim_id,
+            include_parked=True,
+        )
+        self.assertIsNone(refused["row"])
+
+    def test_next_needs_you_requires_claim_id_for_include_parked_and_preserves_parked_claim(self) -> None:
+        with self.assertRaises(server.TrackerError):
+            server.next_needs_you("runner-x", root=self.root, include_parked=True)
+
+        parked_id = server._key_str({"url": "https://parky.example/j/1"})
+        claimed = server.next_needs_you(
+            "runner-resume",
+            root=self.root,
+            include_attempted=True,
+            claim_id=parked_id,
+            include_parked=True,
+        )
+        self.assertEqual(claimed["row"]["company"], "Parky")
+        self.assertEqual(claimed["claim"]["id"], parked_id)
+
+        # Normal untargeted poll must not prune the active parked resume claim.
+        other = server.next_needs_you("runner-poll", root=self.root)
+        self.assertIsNotNone(other["row"])
+        claims_doc = json.loads((self.root / server.CLAIMS_REL).read_text(encoding="utf-8"))
+        claim_ids = [c["id"] for c in claims_doc["claims"]]
+        self.assertIn(parked_id, claim_ids)
+
+    def test_search_rows_offset_pagination_and_claim_id(self) -> None:
+        for i in range(5):
+            _add(self.root, f"PageCo{i}", "SWE", f"https://pageco.example/jobs/{i}", "other", "open")
+        page1 = server.search_rows(self.root, company="PageCo", limit=2, offset=0)
+        page2 = server.search_rows(self.root, company="PageCo", limit=2, offset=2)
+        page3 = server.search_rows(self.root, company="PageCo", limit=2, offset=4)
+        page_empty = server.search_rows(self.root, company="PageCo", limit=2, offset=10)
+        self.assertEqual(page1["total"], 5)
+        self.assertEqual(page1["offset"], 0)
+        self.assertEqual(page2["offset"], 2)
+        self.assertEqual([r["company"] for r in page1["rows"]], ["PageCo0", "PageCo1"])
+        self.assertEqual([r["company"] for r in page2["rows"]], ["PageCo2", "PageCo3"])
+        self.assertEqual([r["company"] for r in page3["rows"]], ["PageCo4"])
+        self.assertEqual(page_empty["rows"], [])
+        self.assertEqual(page1["rows"][0]["claim_id"], server._key_str(page1["rows"][0]))
+        for bad_offset in (-1, "abc", True):
+            with self.assertRaises(server.TrackerError):
+                server.search_rows(self.root, offset=bad_offset)
+
+    def test_tools_document_claim_id_include_parked_and_offset(self) -> None:
+        by_name = {t["name"]: t for t in server.TOOLS}
+        search_tool = by_name["search_rows"]
+        self.assertIn("offset", search_tool["inputSchema"]["properties"])
+        self.assertIn("claim_id", search_tool["description"])
+        next_tool = by_name["next_needs_you"]
+        self.assertIn("claim_id", next_tool["description"])
+        self.assertIn("include_parked", next_tool["description"])
+        self.assertIn("kind\\nvalue", next_tool["description"])
+
 
 class StatusContractTests(unittest.TestCase):
     def test_confirmed_label_is_never_submitted(self) -> None:
@@ -894,6 +1001,115 @@ class ReviewFixTests(unittest.TestCase):
         text = str(caught.exception)
         self.assertIn(".needs-you-claims.json", text)
         self.assertIn("delete", text)
+
+
+class LeanSearchRowsTests(unittest.TestCase):
+    """compact / keys_only search_rows: lean polling and one-call dedupe."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        seed(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def write_rows(self, rows: list[dict]) -> None:
+        server._write_root(self.root, rows)
+
+    def mixed_rows(self) -> list[dict]:
+        def row(**fields: str) -> dict:
+            base = server._blank_row()
+            base.update({"status": "needs_you", "blocker": "login", "source": "test"})
+            base.update(fields)
+            return base
+
+        return [
+            row(company="Acme", role="AI Engineer", url="https://example.com/jobs/1/?lang=en"),
+            row(company="Beta", role="Ops", url="HTTPS://Example.com/Jobs/2/?utm_source=x&gh_jid=9#top"),
+            row(company="  Gamma  Co ", role="Platform\tLead", url=""),
+            row(company="GAMMA CO", role="platform lead", url=""),
+            row(company="Delta", role="Data", url="https://jobs.example.org/d/3"),
+        ]
+
+    # Parity: the server key must equal the sweeper's dedupe key for every row.
+    # The sweeper formula is `url:<norm_url>` when the row has a url, else
+    # `cr:<collapse(company)>\n<collapse(role)>`, built from the shared sync_tracker helpers.
+    def sweeper_key(self, row: dict) -> str:
+        url = (row.get("url") or "").strip()
+        if url:
+            return "url:" + server.tracker.norm_url(url)
+        return "cr:" + server.tracker.collapse(row.get("company", "")) + "\n" + server.tracker.collapse(row.get("role", ""))
+
+    def test_parity_server_key_equals_sweeper_key_for_every_row(self) -> None:
+        rows = self.mixed_rows()
+        self.write_rows(rows)
+        keys = server.search_rows(self.root, keys_only=True)["keys"]
+        self.assertEqual(len(keys), len(rows))
+        for key, row in zip(keys, rows):
+            self.assertEqual(key, self.sweeper_key(row))
+            self.assertEqual(key, server.row_key(row))
+        # url and company+role fallback both covered, and the case/space variants collapse together
+        self.assertTrue(keys[0].startswith("url:"))
+        self.assertTrue(keys[1].startswith("url:"))
+        self.assertTrue(keys[2].startswith("cr:"))
+        self.assertEqual(keys[2], keys[3])
+
+    def test_default_output_unchanged(self) -> None:
+        result = server.search_rows(self.root, status="needs_you")
+        self.assertEqual(set(result), {"total", "offset", "rows"})
+        self.assertEqual(result["total"], 1)
+        row = result["rows"][0]
+        self.assertEqual(set(row), set(server.tracker.HEADER) | {"line", "claim_id"})
+        self.assertEqual(row["line"], 2)
+
+    def test_compact_has_exactly_six_keys(self) -> None:
+        self.write_rows(self.mixed_rows())
+        result = server.search_rows(self.root, compact=True, limit=2)
+        self.assertEqual(result["total"], 5)
+        self.assertEqual(len(result["rows"]), 2)
+        for item in result["rows"]:
+            self.assertEqual(set(item), {"claim_id", "company", "role", "url", "status", "blocker"})
+        self.assertEqual(result["rows"][0]["claim_id"], server._key_str(self.mixed_rows()[0]))
+
+    def test_keys_only_returns_every_matching_row_beyond_limit(self) -> None:
+        rows = []
+        for i in range(60):
+            row = server._blank_row()
+            row.update({"company": f"Co{i}", "role": f"Role{i}", "url": f"https://example.com/jobs/{i}",
+                        "status": "needs_you", "blocker": "login", "source": "test"})
+            rows.append(row)
+        self.write_rows(rows)
+        result = server.search_rows(self.root, keys_only=True, limit=5)
+        self.assertEqual(set(result), {"total", "keys"})
+        self.assertEqual(result["total"], 60)
+        self.assertEqual(len(result["keys"]), 60)
+        self.assertEqual(len(set(result["keys"])), 60)
+
+    def test_keys_only_respects_filters(self) -> None:
+        self.write_rows(self.mixed_rows())
+        result = server.search_rows(self.root, company="gamma", keys_only=True)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["keys"], [self.sweeper_key(self.mixed_rows()[2]), self.sweeper_key(self.mixed_rows()[3])])
+
+    def test_non_boolean_flags_are_tracker_errors(self) -> None:
+        for flag in ("compact", "keys_only"):
+            with self.subTest(flag=flag):
+                with self.assertRaises(server.TrackerError):
+                    server.search_rows(self.root, **{flag: "yes"})
+                with self.assertRaises(server.TrackerError):
+                    server._call_tool("search_rows", {flag: "yes"})
+
+    def test_secrets_guard_still_applies(self) -> None:
+        with self.assertRaises(server.TrackerError) as caught:
+            server._call_tool("search_rows", {"keys_only": True, "text": "password: hunter2"})
+        self.assertIn("refused", str(caught.exception))
+
+    def test_tool_schema_declares_boolean_flags(self) -> None:
+        schema = next(t for t in server.TOOLS if t["name"] == "search_rows")["inputSchema"]
+        self.assertEqual(schema["properties"]["compact"], {"type": "boolean"})
+        self.assertEqual(schema["properties"]["keys_only"], {"type": "boolean"})
+        self.assertFalse(schema["additionalProperties"])
 
 
 if __name__ == "__main__":

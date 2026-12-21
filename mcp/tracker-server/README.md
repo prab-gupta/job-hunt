@@ -15,7 +15,7 @@ python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'
 | Tool | What it does |
 | --- | --- |
 | `stats` | Counts per status and per `needs_you` blocker type |
-| `search_rows` | Filter by `status`, `blocker`, `company`, or `text` |
+| `search_rows` | Filter by `status`, `blocker`, `company`, or `text`; opt-in `compact` (six columns) and `keys_only` (dedupe keys for all matches) |
 | `next_needs_you` | Claim the next row the autonomous drainer can work. Login/account rows with no human step come first, then other rows with no human step. Captcha, human sign-in, upload, eligibility, `no_confirm`, and parked rows are not returned. A row is parked only when its notes (or a ` \| ` segment of them) start with `parked YYYY-MM-DD:`; legacy `parked:`, `parked_question:` and `needs user:` also count. Prose such as "no question about salary" does not. One live claim per row; claims carry `claimed_at` and expire after the TTL; calling again renews a held claim. |
 | `release_claim` | Drop claims held by that agent and record an attempt. That agent does not get the row again until the attempt cooldown ends (`include_attempted=true` overrides). |
 | `add_row` | Validate columns and status. Reject a duplicate normalized URL (lowercase, fragment and tracking/language params removed, job-identifying params such as `gh_jid`, `jid`, `id`, `job`, `requisition` kept, trailing slash stripped). Never creates `submitted`. A `needs_you` / `no_confirm` row needs `gate_receipts`. |

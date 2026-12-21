@@ -35,6 +35,7 @@ Checks:
 Stdlib only. Exit 0 on success, 1 with a failure list otherwise.
 """
 
+import ast
 import hashlib
 import json
 import os
@@ -114,6 +115,7 @@ REQUIRED_IGNORE_RULES = [
     # from commands, not a skill, so a plain rooted rule is correct here -
     # unlike the **/-prefixed job_scraper/upskill rules above.
     "company_research/*.json",
+    ".deepeval/",
 ]
 
 # Negation (re-include) rules the template legitimately ships. .gitignore is
@@ -441,6 +443,53 @@ def check_leaks(root: Path) -> list[str]:
     return errors
 
 
+def check_runner_guards(root: Path) -> list[str]:
+    """Static safety checks over runner/: forbid browser launch(), direct sync_tracker/CSV access, and non-auditor actor."""
+    runner_dir = root / "runner"
+    if not runner_dir.is_dir():
+        return []
+    errors: list[str] = []
+    for path in sorted(runner_dir.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except (OSError, SyntaxError) as exc:
+            errors.append(f"{rel}: unparseable Python source: {exc}")
+            continue
+        doc_nodes: set[int] = set()
+        for parent in ast.walk(tree):
+            body = getattr(parent, "body", None)
+            if isinstance(body, list) and body:
+                first = body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                    doc_nodes.add(id(first.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute) and node.func.attr in {"launch", "launch_persistent_context"}:
+                    errors.append(f"{rel}:{node.lineno}: forbidden browser launch() call")
+                if (
+                    (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
+                    or (isinstance(node.func, ast.Name) and node.func.id in {"import_module", "__import__"})
+                ):
+                    if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        if "sync_tracker" in node.args[0].value:
+                            errors.append(f"{rel}:{node.lineno}: forbidden dynamic sync_tracker import")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if "sync_tracker" in alias.name:
+                        errors.append(f"{rel}:{node.lineno}: forbidden sync_tracker import")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if "sync_tracker" in mod or any("sync_tracker" in alias.name for alias in node.names):
+                    errors.append(f"{rel}:{node.lineno}: forbidden sync_tracker import")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_nodes:
+                if "applications.csv" in node.value:
+                    errors.append(f"{rel}:{node.lineno}: forbidden direct applications.csv reference")
+                if node.value == "apply-auditor" and rel != "runner/nodes/auditor.py":
+                    errors.append(f"{rel}:{node.lineno}: apply-auditor actor literal allowed only in runner/nodes/auditor.py")
+    return errors
+
+
 def run_all(root: Path = ROOT) -> list[str]:
     return (
         check_permissions(root)
@@ -448,6 +497,7 @@ def run_all(root: Path = ROOT) -> list[str]:
         + check_gitignore(root)
         + check_package_manifests(root)
         + check_mcp_manifests(root)
+        + check_runner_guards(root)
         + check_leaks(root)
     )
 

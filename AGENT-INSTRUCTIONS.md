@@ -12,7 +12,7 @@ When the `tracker` MCP server in `mcp/tracker-server` is connected, agents use i
 | --- | --- |
 | `tracker-keeper` | Dedupe, map status, copy the three CSV paths, regenerate the needs-you view, commit |
 | `sweeper` | Find new matching roles and add them. Does not apply |
-| `needs-you-drainer` | Work `docs/needs-you.md` from the top, end to end. On a login or account-required ATS, create the account with the one shared `JOBS_ACCOUNT_PASSWORD`, verify via Gmail, and continue. A captcha stays `needs_you`. |
+| `needs-you-drainer` | Claim one row at a time with `next_needs_you` (never load `docs/needs-you.md`, a generated view), end to end. On a login or account-required ATS, create the account with the one shared `JOBS_ACCOUNT_PASSWORD`, verify via Gmail, and continue. A captcha stays `needs_you`. |
 | `apply-auditor` | After an ATS accept, check Gmail. This skill is the only one that sets `submitted`, and only when a role-specific application confirmation is in Gmail. It also runs the separate `no_confirm` retrieval route (see "Status contract"). |
 | `coordinator` | Route those four. One writer at a time. |
 

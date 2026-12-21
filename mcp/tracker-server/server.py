@@ -21,7 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
     "sync_tracker",
-    REPO / ".claude/skills/tracker-keeper/sync_tracker.py",
+    REPO / ".agents/skills/tracker-keeper/sync_tracker.py",
 )
 tracker = importlib.util.module_from_spec(_SPEC)
 assert _SPEC.loader is not None
@@ -143,6 +143,12 @@ def _write_json(path: Path, data: dict) -> None:
 def _key_str(row: dict) -> str:
     kind, value = tracker.dedupe_key(row)
     return kind + "\n" + value
+
+
+def row_key(row: dict) -> str:
+    """Sweeper dedupe key: `url:<norm url>`, else `cr:<company>\n<role>`. Same source as dedupe_key."""
+    kind, value = tracker.dedupe_key(row)
+    return f"{kind}:{value}"
 
 
 def _sha256(path: Path) -> str:
@@ -273,12 +279,25 @@ def search_rows(
     company: str = "",
     text: str = "",
     limit: int = 20,
+    offset: int = 0,
+    compact: bool = False,
+    keys_only: bool = False,
 ) -> dict:
     root = root or repo_root()
     _reject_secrets({"status": status, "blocker": blocker, "company": company, "text": text})
     if status and status not in tracker.ALLOWED:
         raise TrackerError(f"status {status!r} is not allowed")
+    if not isinstance(compact, bool) or not isinstance(keys_only, bool):
+        raise TrackerError("compact and keys_only must be true or false")
     limit = max(1, min(int(limit or 20), 50))
+    if isinstance(offset, bool):
+        raise TrackerError("offset must be a non-negative integer")
+    try:
+        offset_int = int(offset) if offset not in (None, "") else 0
+    except (TypeError, ValueError):
+        raise TrackerError("offset must be a non-negative integer") from None
+    if offset_int < 0:
+        raise TrackerError("offset must be a non-negative integer")
     needle = (text or "").casefold()
     company_needle = (company or "").casefold()
     matched = []
@@ -298,8 +317,21 @@ def search_rows(
         if len(notes) > 400:
             item["notes"] = notes[:400] + "..."
         item["line"] = index
+        item["claim_id"] = _key_str(row)
         matched.append(item)
-    return {"total": len(matched), "rows": matched[:limit]}
+    if keys_only:
+        return {"total": len(matched), "keys": [row_key(item) for item in matched]}
+    page = matched[offset_int : offset_int + limit]
+    if compact:
+        lean = [
+            {
+                "claim_id": item["claim_id"],
+                **{column: item.get(column) or "" for column in ("company", "role", "url", "status", "blocker")},
+            }
+            for item in page
+        ]
+        return {"total": len(matched), "offset": offset_int, "rows": lean}
+    return {"total": len(matched), "offset": offset_int, "rows": page}
 
 
 def _load_claims_doc(root: Path) -> dict:
@@ -363,21 +395,30 @@ def _autonomous_queue(rows: list[dict]) -> list[dict]:
     return queued
 
 
-def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool = False) -> dict:
-    """Claim the next autonomous row.
+def next_needs_you(
+    agent: str,
+    root: Path | None = None,
+    include_attempted: bool = False,
+    claim_id: str = "",
+    include_parked: bool = False,
+) -> dict:
+    """Claim the next autonomous row, or re-claim a targeted `needs_you` row by `claim_id`.
 
     Rows with a parked human question or missing fact (see
-    `sync_tracker.is_parked` / `human_line`) are not in the queue. A claim older
-    than the TTL is expired (and counted as an attempt by its holder) so a crashed
-    agent cannot deadlock a row. Rows this agent released or let expire within the
-    attempt cooldown are skipped unless include_attempted. Attempts are persisted
-    in the claims file, so a server restart does not reset them.
+    `sync_tracker.is_parked` / `human_line`) are excluded from the autonomous
+    queue unless `claim_id` and `include_parked=True` are passed for resuming a
+    paused run (still refusing `skipped`, `submitted`, and `no_confirm` rows).
+    A claim older than the TTL is expired (and counted as an attempt by its
+    holder) so a crashed agent cannot deadlock a row.
     """
     root = root or repo_root()
     agent = (agent or "").strip()
     if not agent:
         raise TrackerError("agent is required")
-    _reject_secrets({"agent": agent})
+    claim_id = (claim_id or "").strip()
+    if include_parked and not claim_id:
+        raise TrackerError("include_parked requires claim_id (kind\\nvalue format)")
+    _reject_secrets({"agent": agent, "claim_id": claim_id})
     with tracker_lock(root):
         rows = _read_rows(root)
         queue = _autonomous_queue(rows)
@@ -385,7 +426,19 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
         now = _now()
         ttl = _setting(doc, "ttl_seconds", DEFAULT_CLAIM_TTL)
         cooldown = _setting(doc, "attempt_cooldown_seconds", DEFAULT_ATTEMPT_COOLDOWN)
-        live_keys = {_key_str(row) for row in queue}
+        eligible_keys = {
+            _key_str(row)
+            for row in rows
+            if row.get("status") == "needs_you"
+            and row.get("blocker") != "no_confirm"
+            and (include_parked or not tracker.human_line(row))
+        }
+        queue_keys = {_key_str(row) for row in queue}
+        live_keys = {
+            _key_str(row)
+            for row in rows
+            if row.get("status") == "needs_you" and row.get("blocker") != "no_confirm"
+        }
         claims = []
         for claim in doc["claims"]:
             if claim.get("id") not in live_keys:
@@ -396,10 +449,19 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
             claims.append(claim)
         doc["claims"] = claims
         doc["attempts"] = [item for item in doc["attempts"] if _age(item.get("at"), now) <= cooldown]
-        held = next((claim for claim in claims if claim.get("agent") == agent), None)
+        held = next(
+            (
+                claim
+                for claim in claims
+                if claim.get("agent") == agent and (not claim_id or claim.get("id") == claim_id)
+            ),
+            None,
+        )
         if held:
-            for row in queue:
-                if _key_str(row) == held["id"]:
+            held_allowed = eligible_keys if claim_id else queue_keys
+            for row in rows:
+                row_key = _key_str(row)
+                if row_key == held["id"] and row_key in held_allowed:
                     held["claimed_at"] = now.isoformat()  # calling again renews the lease
                     _save_claims_doc(root, doc)
                     return {"row": row, "claim": held, "already_held": True}
@@ -407,13 +469,18 @@ def next_needs_you(agent: str, root: Path | None = None, include_attempted: bool
         tried = set() if include_attempted else {
             item.get("id") for item in doc["attempts"] if item.get("agent") == agent
         }
-        for row in queue:
+        candidates = (
+            [row for row in rows if _key_str(row) == claim_id and _key_str(row) in eligible_keys]
+            if claim_id
+            else queue
+        )
+        for row in candidates:
             ident = _claim_id(row)
-            claim_id = ident["kind"] + "\n" + ident["value"]
-            if claim_id in taken or claim_id in tried:
+            row_claim_id = ident["kind"] + "\n" + ident["value"]
+            if row_claim_id in taken or row_claim_id in tried:
                 continue
             claim = {
-                "id": claim_id,
+                "id": row_claim_id,
                 "kind": ident["kind"],
                 "value": ident["value"],
                 "agent": agent,
@@ -827,7 +894,12 @@ TOOLS = [
     },
     {
         "name": "search_rows",
-        "description": "Filter tracker rows by status, blocker type, company, or text.",
+        "description": (
+            "Filter tracker rows by status, blocker type, company, or text. "
+            "Returns total, offset, and up to limit (max 50) rows, each including line and claim_id (`kind\\nvalue`). "
+            "compact=true returns only claim_id, company, role, url, status, blocker. "
+            "keys_only=true returns {total, keys} for ALL matching rows (limit and offset ignored); keys are dedupe keys."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -835,7 +907,10 @@ TOOLS = [
                 "blocker": {"type": "string"},
                 "company": {"type": "string"},
                 "text": {"type": "string"},
-                "limit": {"type": "integer"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "offset": {"type": "integer", "minimum": 0},
+                "compact": {"type": "boolean"},
+                "keys_only": {"type": "boolean"},
             },
             "additionalProperties": False,
         },
@@ -848,16 +923,27 @@ TOOLS = [
             "then other rows with no human step. Captcha, human sign-in, upload, "
             "eligibility, no_confirm, and rows whose notes record a parked question or "
             "missing fact (notes start with `parked YYYY-MM-DD:` or `needs user:`) are not "
-            "returned. A row this agent released, or whose claim expired, is not claimed again "
-            "by it within the attempt cooldown (persisted; include_attempted=true overrides). "
-            "Claims expire after ttl_seconds (default 3600); calling again renews a held claim. "
-            "Two agents cannot hold the same row."
+            "returned by untargeted polls. To re-claim a specific paused row when resuming, "
+            "pass claim_id (in `kind\\nvalue` format, as returned on search_rows items) together "
+            "with include_parked=true (include_parked requires claim_id; skipped, submitted, and "
+            "no_confirm rows are still refused). A row this agent released, or whose claim "
+            "expired, is not claimed again by it within the attempt cooldown (persisted; "
+            "include_attempted=true overrides). Claims expire after ttl_seconds (default 3600); "
+            "calling again renews a held claim. Two agents cannot hold the same row."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agent": {"type": "string"},
                 "include_attempted": {"type": "boolean"},
+                "claim_id": {
+                    "type": "string",
+                    "description": "Target row identifier in `kind\\nvalue` format (from search_rows).",
+                },
+                "include_parked": {
+                    "type": "boolean",
+                    "description": "Allow re-claiming a parked needs_you row; requires claim_id.",
+                },
             },
             "required": ["agent"],
             "additionalProperties": False,
@@ -997,11 +1083,16 @@ def _call_tool(name: str, arguments: dict) -> dict:
             company=arguments.get("company", ""),
             text=arguments.get("text", ""),
             limit=int(arguments.get("limit", 20)),
+            offset=arguments.get("offset", 0),
+            compact=arguments.get("compact", False),
+            keys_only=arguments.get("keys_only", False),
         )
     if name == "next_needs_you":
         return next_needs_you(
             arguments.get("agent", ""),
             include_attempted=bool(arguments.get("include_attempted", False)),
+            claim_id=arguments.get("claim_id", ""),
+            include_parked=bool(arguments.get("include_parked", False)),
         )
     if name == "release_claim":
         return release_claim(arguments.get("agent", ""), arguments.get("claim_id", ""))

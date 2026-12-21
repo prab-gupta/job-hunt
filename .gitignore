@@ -214,5 +214,8 @@ archive_scripts/
 user-data/
 .proficiently/
 
+# DeepEval cache and local eval artifacts
+.deepeval/
+
 # Brainstorm mockups
 .superpowers/

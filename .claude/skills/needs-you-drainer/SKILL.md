@@ -1,8 +1,8 @@
 ---
 name: needs-you-drainer
 description: >
-  Use this when working blocked applications in docs/needs-you.md from the top,
-  end to end. For a login or account-required ATS blocker, create the portal
+  Use this when working blocked applications one row at a time, claimed with
+  next_needs_you (never by loading docs/needs-you.md), end to end. For a login or account-required ATS blocker, create the portal
   account with the one shared JOBS_ACCOUNT_PASSWORD, verify it from Gmail, and
   continue the application. Leave needs_you on a captcha or a missing fact.
   Do not mark submitted. apply-auditor does that only after a Gmail confirmation.
@@ -18,9 +18,9 @@ Use the `tracker` MCP server when it is connected. `next_needs_you` with your ag
 
 If no MCP client is connected, call the same tools from a shell: `python3 mcp/tracker-server/server.py call next_needs_you '{"agent": "<name>"}'` (and `update_row`, `release_claim`). Never edit `applications.csv` by hand.
 
-Work `docs/needs-you.md` from the top, end to end, so a `needs_you` row can actually be cleared. That file is a view of `applications.csv` rows with `status=needs_you`, grouped by blocker. Login/account rows you can clear are first. Captcha rows are last. Read the CSV row before you touch the posting. If the CSV status is no longer `needs_you`, skip the view row.
+Poll tracker state, not the view. Claim one row at a time with `next_needs_you`, end to end, so a `needs_you` row can actually be cleared. It follows the order the server returns: login/account rows you can clear come first, and captcha or human-step rows are never returned to an untargeted poll. Use `stats` for counts. Use `search_rows` with `status=needs_you` and `compact=true` only for a targeted lookup. `docs/needs-you.md` is a generated, human-readable view that tracker-keeper regenerates; agents must not load it as a work list. Read the row from the tracker before you touch the posting. If its status is no longer `needs_you`, release the claim and take the next row.
 
-Blocker vocabulary is exactly `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. The server rejects anything else (`awaiting_confirm`, `account_password_unset`, `missing_fact`, `missing_document` and free text are all invalid blockers). The blocker is only the category. The exact missing fact, account condition, or acceptance evidence goes in `notes`. A `login` row in the first section is an ATS account: create it or sign in with the one shared password, verify from Gmail, and continue. A `login` row in the human sign-in section stays `needs_you`; the You line says what the candidate must do. A `captcha` row stays `needs_you`. Do not try it.
+Blocker vocabulary is exactly `login`, `upload`, `eligibility`, `no_confirm`, `other`, `captcha`. The server rejects anything else (`awaiting_confirm`, `account_password_unset`, `missing_fact`, `missing_document` and free text are all invalid blockers). The blocker is only the category. The exact missing fact, account condition, or acceptance evidence goes in `notes`. A `login` row that `next_needs_you` returns is an ATS account: create it or sign in with the one shared password, verify from Gmail, and continue. A `login` row that needs a human sign-in stays `needs_you`, and its notes say what the candidate must do. A `captcha` row stays `needs_you`. Do not try it.
 
 Try each row once per pass, then move down. Do not retry the same row in the same pass: after one try, write the result, then `release_claim`. The server records that attempt in `loop/.needs-you-claims.json` and will not hand the row back to you until the attempt cooldown ends (default 12 h), even after a restart. A claim expires after its TTL (default 1 h); calling `next_needs_you` again while you still work the row renews it. An expired claim counts as your attempt and another agent may take the row. Do not reapply a `submitted` or `skipped` row. Never repeatedly reclaim an unresolved row.
 

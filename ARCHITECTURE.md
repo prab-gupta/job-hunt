@@ -165,6 +165,17 @@ files are written tmp + fsync + rename.
 running. Without an MCP client: `python3 mcp/tracker-server/server.py call <tool> '<json>'`
 (exit 0 ok, 1 refused, 2 bad arguments).
 
+### Token-lean modes (opt-in)
+
+Defaults are unchanged; agents and the runner opt in:
+
+- `tracker search_rows`: `compact=true` (six columns, no notes) and `keys_only=true` (dedupe keys for all matches in one call). The sweeper uses `keys_only`; agents claim work with `next_needs_you` and never load `docs/needs-you.md` (a generated human view).
+- `tools/posting_guard.py sanitize --json --compact`: omits `visible_text`; `framed` carries the sanitized posting once.
+- `freehire-search --no-description` for discovery passes.
+- Runner browser snapshots are compacted to interactive controls plus alerts, captcha, upload and acceptance lines (`runner/nodes/browser.py: compact_snapshot`); the upload-filename check reads the full tree.
+- Runner skill prompts carry a short must-keep policy excerpt instead of `AGENT-INSTRUCTIONS.md` sections 2-5; the auditor drops mail the tracker would refuse before any LLM call.
+- `/apply` runs the reviewer subagent only on request or at fit 75+; `doc_gate` stays mandatory.
+
 ## 5. Receipt contracts
 
 Full field tables: `mcp/tracker-server/README.md`. Summary:
@@ -241,8 +252,10 @@ Gmail is not bundled. Install a Gmail MCP yourself; skills accept either tool na
 
 | Layer | Command | Covers |
 | --- | --- | --- |
-| Root unit tests | `python3 -m unittest discover -s tests` | gates, browser guard, CV generator, lint, guards, packaging, docs freshness |
+| Root unit tests | `python3 -m unittest discover -s tests` | gates, browser guard, CV generator, lint, guards, packaging, docs freshness (skips `tests/runner/` and `tests/evals/`) |
 | Tracker tests | `python3 -m unittest discover -s mcp/tracker-server -p 'test_*.py'` | transitions, claims, receipts, email rules, stdio robustness |
+| Runner pytest suite | `uv run --group dev --group runner pytest` | migrated unittest suites + offline runner, MCP, and `interrupt()` HITL tests |
+| Opt-in local evals | `uv run --group evals --group runner pytest -m eval` | local Ollama DeepEval grounding/injection/audit checks (never in CI) |
 | Headless harness | `python3 tests/harness/run_trials.py --trials 3` | scenarios `hygiene`, `documents`, `happy_path`, `form_errors`, `captcha`, `rejection`, `injection`, `lease` against a mock ATS, mock inbox and a real tracker stdio process; `--inject <name>` must make it fail |
 | Easy Apply guard | `node --test tests/apply_easy_apply.test.js` | upload guard in `scripts/apply_easy_apply.js` |
 | Readiness | `python3 scripts/verify_readiness.py` | the Python checks above, tool presence, and `Profile completeness` (no example placeholders, required sections filled; a missing profile only warns; it cannot prove facts are true) |
@@ -268,8 +281,9 @@ says so.
 | `scripts/generate_canonical_cv.py`, `templates/cv/ats_clean/template.tex` | CV hydration |
 | `cover_letters/cover.cls`, `cover_letters/cover_example.tex` | cover letter class and example |
 | `mcp/tracker-server/server.py`, `.agents/skills/tracker-keeper/sync_tracker.py` | tracker server and its CSV library |
+| `runner/`, `bootstrap.sh`, `pyproject.toml` | optional LangGraph second runner, cross-harness bootstrap, and `uv` dependency groups |
 | `config/profile.example.json`, `config/.env.example` | templates for the gitignored `config/profile.json` and `.env` |
-| `tests/`, `tests/harness/` | unit tests, offline harness |
+| `tests/`, `tests/harness/`, `tests/runner/`, `tests/evals/` | stdlib unit tests, offline harness, pytest runner tests, opt-in DeepEval evals |
 | `loop/` (gitignored) | tracker copy, lock, claims, receipts, ledger, CDP lease |
 | `browser_sandbox/uploads/` (gitignored) | staged upload copies |
 

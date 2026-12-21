@@ -364,6 +364,7 @@ def main(argv=None) -> int:
     s.add_argument("path", nargs="?", default="-")
     s.add_argument("--json", action="store_true")
     s.add_argument("--source", default="")
+    s.add_argument("--compact", action="store_true")
     r = sub.add_parser("research")
     r.add_argument("path")
     args = ap.parse_args(argv)
@@ -387,7 +388,9 @@ def main(argv=None) -> int:
     framed = frame(text, args.source or args.path)
     closed = fail_closed(text, blocks)
     if args.json:
-        out = {"visible_text": text, "hidden_blocks": blocks, "framed": framed, "suspicious": suspicious(text)}
+        out = {"hidden_blocks": blocks, "framed": framed, "suspicious": suspicious(text)}
+        if not args.compact:  # compact: framed already carries the visible text
+            out = {"visible_text": text, **out}  # keep the original key order
         if closed:
             out["fail_closed"] = closed
         print(json.dumps(out, indent=2, ensure_ascii=False))

@@ -18,7 +18,7 @@ Every tracker read and write goes through the `tracker` server: MCP when connect
 | Step | Skill | Does |
 | --- | --- | --- |
 | 1 | `sweeper` | Finds roles, rejects existing keys, hands new `needs_you` or `skipped` rows onward. Does not apply. |
-| 2 | `needs-you-drainer` | Works `docs/needs-you.md` from the top, end to end. Creates or signs into an ATS account when the blocker is login or account required, then continues the application. |
+| 2 | `needs-you-drainer` | Claims rows one at a time with `next_needs_you` (server order), uses `stats` for counts, does not load `docs/needs-you.md` (a generated view). Works each row end to end. Creates or signs into an ATS account when the blocker is login or account required, then continues the application. |
 | 3 | `apply-auditor` | Runs after an ATS accept. Sets `submitted` only when Gmail has the confirmation. |
 | 4 | `tracker-keeper` | Dedupes, maps status, writes the three CSV paths, regenerates `docs/needs-you.md`, commits. |
 
