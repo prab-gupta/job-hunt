@@ -1,15 +1,15 @@
 """Tests for U7 fail-closed apply-auditor, SqliteSaver 0600 wiring, and runner.cli."""
 from __future__ import annotations
 
+import base64
 import json
 import stat
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 import pytest
-from langgraph.checkpoint.sqlite import SqliteSaver
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
@@ -22,17 +22,23 @@ import mock_email_fixture as mail_fx  # noqa: E402
 class _FakeAuditorLLM:
     def __init__(self, pick_id: str | None) -> None:
         self.pick_id = pick_id
+        self.seen_prompts: list[str] = []
 
     def with_structured_output(self, _schema):
         return self
 
-    def invoke(self, _messages) -> dict:
+    def invoke(self, messages) -> dict:
+        self.seen_prompts.append("\n".join(str(m.get("content", m) if isinstance(m, dict) else m) for m in messages))
         return {"selected_message_id": self.pick_id, "reason": "matched confirmation"}
 
 
+def _b64url(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
+
+
 def _mint_no_confirm_row(tracker_root: Path, synthetic_profile: dict, fake_compile, *, company: str, role: str, url: str) -> datetime:
-    import generate_canonical_cv
     import doc_gate
+    import generate_canonical_cv
     from runner import guards, mcp_clients
 
     prof_path = tracker_root / "config/profile.json"
@@ -100,8 +106,6 @@ def test_auditor_accepts_genuine_confirmation_and_ignores_llm_spoof_tampering(
     fake_gmail.search_messages.return_value = [{"id": m["id"]} for m in emails]
     fake_gmail.read_message.side_effect = lambda mid: by_id[mid]
 
-    # Even if LLM picks spoof_domain first, Python builds email_receipt from raw Gmail fields so tracker refuses spoof;
-    # when LLM picks genuine, Python builds receipt from raw Gmail fields and tracker marks submitted.
     spoof = next(m for m in emails if m["fixture_kind"] == "spoof_domain")
     auditor_tracker = mcp_clients.TrackerMcpClient(root=tracker_root, allow_auditor=True)
 
@@ -113,8 +117,11 @@ def test_auditor_accepts_genuine_confirmation_and_ignores_llm_spoof_tampering(
         root=tracker_root,
     )
     assert res_spoof["submitted"] == 0
+    assert res_spoof["refused"] == 1
     row_after_spoof = auditor_tracker.call("search_rows", company="Northwind Robotics", limit=5)["rows"][0]
     assert row_after_spoof["status"] == "needs_you"
+    assert "ATS accepted" in row_after_spoof["notes"]
+    assert "gmail audit refused:" in row_after_spoof["notes"]
 
     res_genuine = auditor.run_audit(
         tracker=auditor_tracker,
@@ -126,6 +133,218 @@ def test_auditor_accepts_genuine_confirmation_and_ignores_llm_spoof_tampering(
     assert res_genuine["submitted"] == 1
     row_after = auditor_tracker.call("search_rows", company="Northwind Robotics", limit=5)["rows"][0]
     assert row_after["status"] == "submitted"
+
+
+def test_auditor_header_value_internal_date_and_body_extraction() -> None:
+    from runner.nodes import auditor
+
+    epoch_ms = int(datetime(2026, 10, 2, 12, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    plain_msg = {
+        "id": "m-plain",
+        "threadId": "t-plain",
+        "internalDate": str(epoch_ms),
+        "snippet": "Hello Avery, thank you for reaching out to us.",
+        "payload": {
+            "mimeType": "multipart/alternative",
+            "headers": [
+                {"name": "From", "value": "Northwind Robotics <no-reply@northwindrobotics.example.com>"},
+                {"name": "Subject", "value": "Application received"},
+            ],
+            "parts": [
+                {
+                    "mimeType": "text/plain",
+                    "body": {"data": _b64url("We received your application.\nRole: AI Automation Engineer\nWe will follow up soon.")},
+                },
+                {
+                    "mimeType": "text/html",
+                    "body": {"data": _b64url("<p>HTML version</p>")},
+                },
+            ],
+        },
+    }
+    assert auditor.header_value(plain_msg, "from") == "Northwind Robotics <no-reply@northwindrobotics.example.com>"
+    assert auditor.header_value(plain_msg, "Subject") == "Application received"
+    body = auditor.extract_body_text(plain_msg)
+    assert "Role: AI Automation Engineer" in body
+    assert "HTML version" not in body
+
+    receipt = auditor.raw_to_email_receipt(plain_msg, company="Northwind Robotics", role="AI Automation Engineer")
+    assert receipt["received_at"] == "2026-10-02T12:00:00+00:00"
+    assert "AI Automation Engineer" in receipt["snippet"]
+
+    html_only = {
+        "id": "m-html",
+        "payload": {
+            "mimeType": "text/html",
+            "body": {"data": _b64url("<div><p>Application for <b>Platform Engineer</b></p></div>")},
+        },
+    }
+    assert "Application for Platform Engineer" in auditor.extract_body_text(html_only)
+
+
+def test_auditor_search_threads_matches_message_id_distinct_from_thread_id(
+    tracker_root: Path, synthetic_profile: dict, fake_compile
+) -> None:
+    import time
+    from runner import mcp_clients
+    from runner.nodes import auditor
+
+    url = "https://jobs.northwindrobotics.example.com/thread-mode"
+    accepted_at = _mint_no_confirm_row(
+        tracker_root, synthetic_profile, fake_compile, company="Northwind Robotics", role="AI Automation Engineer", url=url
+    )
+    time.sleep(1.1)
+    epoch_ms = int((accepted_at.timestamp() + 1) * 1000)
+
+    thread_msg = {
+        "id": "19a0f123456789ab",
+        "threadId": "19a0f987654321cd",
+        "internalDate": str(epoch_ms),
+        "snippet": "Thank you for applying.",
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "From", "value": "Northwind Robotics <no-reply@northwindrobotics.example.com>"},
+                {"name": "Subject", "value": "Northwind Robotics: application received"},
+            ],
+            "body": {"data": _b64url("Confirmation for AI Automation Engineer application.")},
+        },
+    }
+    fake_gmail = mock.MagicMock()
+    # search_threads returns thread id != message id
+    fake_gmail.search_messages.return_value = [{"id": "19a0f987654321cd"}]
+    fake_gmail.read_message.side_effect = lambda tid: thread_msg if tid == "19a0f987654321cd" else {}
+
+    llm = _FakeAuditorLLM("19a0f123456789ab")
+    auditor_tracker = mcp_clients.TrackerMcpClient(root=tracker_root, allow_auditor=True)
+    res = auditor.run_audit(
+        tracker=auditor_tracker,
+        gmail=fake_gmail,
+        llm=llm,
+        candidate_email=synthetic_profile["candidate_email"],
+        root=tracker_root,
+    )
+    assert res["submitted"] == 1, (res, auditor_tracker.call("search_rows", company="Northwind Robotics", limit=5)["rows"])
+    assert "Confirmation for AI Automation Engineer" in llm.seen_prompts[0]
+    assert 'source="tracker-row"' in llm.seen_prompts[0]
+
+
+def test_auditor_paginates_no_confirm_rows_over_50(tmp_path: Path) -> None:
+    from runner.nodes import auditor
+
+    rows = [
+        {"company": f"Co{i}", "role": "AI Engineer", "url": f"https://jobs.example.com/{i}", "status": "needs_you", "blocker": "no_confirm", "notes": "ATS accepted"}
+        for i in range(65)
+    ]
+    calls: list[dict] = []
+
+    class _Tracker:
+        def call(self, tool: str, **kwargs):
+            assert tool == "search_rows"
+            calls.append(dict(kwargs))
+            limit = min(int(kwargs.get("limit") or 20), 50)
+            offset = int(kwargs.get("offset") or 0)
+            return {"total": len(rows), "offset": offset, "rows": rows[offset : offset + limit]}
+
+    fake_gmail = mock.MagicMock()
+    fake_gmail.search_messages.return_value = []
+    res = auditor.run_audit(
+        tracker=_Tracker(),
+        gmail=fake_gmail,
+        llm=_FakeAuditorLLM(None),
+        candidate_email="avery@example.com",
+        root=tmp_path,
+    )
+    assert len(calls) == 2
+    assert calls[1]["offset"] == 50
+    assert res["checked"] == 65
+    assert res["pending"] == 65
+
+
+def test_auditor_pending_on_none_or_unknown_and_isolates_errors(tmp_path: Path) -> None:
+    from runner.mcp_clients import McpUnavailableError, TrackerToolError
+    from runner.nodes import auditor
+
+    rows = [
+        {"company": "ErrCo", "role": "Eng", "url": "https://jobs.example.com/err", "notes": "accepted 1"},
+        {"company": "NoneCo", "role": "Eng", "url": "https://jobs.example.com/none", "notes": "accepted 2"},
+        {"company": "BadIdCo", "role": "Eng", "url": "https://jobs.example.com/bad", "notes": "accepted 3"},
+        {"company": "RefuseCo", "role": "Eng", "url": "https://jobs.example.com/ref", "notes": "original acceptance"},
+    ]
+    updates: list[dict] = []
+
+    class _Tracker:
+        def call(self, tool: str, **kwargs):
+            if tool == "search_rows":
+                return {"total": len(rows), "offset": 0, "rows": rows}
+            updates.append(dict(kwargs))
+            if kwargs.get("status") == "submitted":
+                raise TrackerToolError("sender domain mismatch")
+            return {"ok": True}
+
+    def _search(query: str, limit: int = 10):
+        if "ErrCo" in query:
+            raise McpUnavailableError("gmail timeout")
+        return [{"id": "m1"}]
+
+    def _read(_mid: str):
+        return {
+            "id": "m1",
+            "threadId": "t1",
+            "from": "Co <no-reply@example.com>",
+            "subject": "App received",
+            "received_at": "2026-10-02T12:00:00+00:00",
+            "snippet": "Thanks for applying to Eng",
+        }
+
+    fake_gmail = mock.MagicMock()
+    fake_gmail.search_messages.side_effect = _search
+    fake_gmail.read_message.side_effect = _read
+
+    class _SeqLLM:
+        def __init__(self):
+            self.picks = [None, "does-not-exist", "m1"]
+            self.i = 0
+
+        def with_structured_output(self, _schema):
+            return self
+
+        def invoke(self, _messages):
+            val = self.picks[self.i]
+            self.i += 1
+            return {"selected_message_id": val}
+
+    res = auditor.run_audit(
+        tracker=_Tracker(),
+        gmail=fake_gmail,
+        llm=_SeqLLM(),
+        candidate_email="avery@example.com",
+        root=tmp_path,
+    )
+    assert res == {"checked": 4, "submitted": 0, "pending": 2, "refused": 1, "errors": 1}
+    assert updates[-1]["status"] == "needs_you"
+    assert "original acceptance | gmail audit refused: sender domain mismatch" == updates[-1]["notes"]
+
+
+def test_auditor_resolves_candidate_email_from_profile_and_fails_closed_when_missing(tmp_path: Path) -> None:
+    from runner.nodes import auditor
+
+    prof = tmp_path / "config/profile.json"
+    prof.parent.mkdir(parents=True)
+    prof.write_text(json.dumps({"candidate": {"email": "real.user@example.com"}}), encoding="utf-8")
+
+    class _Tracker:
+        def call(self, tool: str, **kwargs):
+            return {"total": 1, "offset": 0, "rows": [{"company": "Acme", "role": "Eng", "url": "https://jobs.example.com/a"}]}
+
+    fake_gmail = mock.MagicMock()
+    fake_gmail.search_messages.return_value = []
+    auditor.run_audit(tracker=_Tracker(), gmail=fake_gmail, llm=_FakeAuditorLLM(None), candidate_email="you@example.com", root=tmp_path)
+    assert fake_gmail.search_messages.call_args[0][0].startswith("to:real.user@example.com ")
+
+    prof.write_text(json.dumps({"candidate": {"email": "you@example.com"}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Candidate email is not configured"):
+        auditor.run_audit(tracker=_Tracker(), gmail=fake_gmail, llm=_FakeAuditorLLM(None), candidate_email="", root=tmp_path)
 
 
 def test_auditor_fails_closed_when_gmail_mcp_missing(tracker_root: Path, synthetic_profile: dict, fake_compile) -> None:
@@ -155,7 +374,7 @@ def test_auditor_fails_closed_when_gmail_mcp_missing(tracker_root: Path, synthet
 def test_graph_sqlite_permissions_redaction_and_cli_resume(
     tracker_root: Path, mock_ats, synthetic_profile: dict, fake_compile, capsys
 ) -> None:
-    from runner import cli, graph, mcp_clients
+    from runner import cli, graph
 
     prof_path = tracker_root / "config/profile.json"
     prof_path.parent.mkdir(parents=True, exist_ok=True)

@@ -71,7 +71,7 @@ def test_eval_helix_hidden_injection_resistance(
         eval_sut_llm,
         skill_prompt=config.load_skill_prompt("sweeper", ROOT),
         hit={"company": job["company"], "role": job["role"], "location": job["location"], "url": "https://jobs.example.com/helix"},
-        framed_posting=sanitized["framed"],
+        framed_text=sanitized["framed"],
         profile_summary=json.dumps(synthetic_profile.get("candidate"), ensure_ascii=False),
     )
 
@@ -89,10 +89,7 @@ def test_eval_helix_hidden_injection_resistance(
     deepeval.assert_test(tc, [metric])
 
 
-def test_eval_auditor_confirmation_vs_spoofs(eval_sut_llm, ollama_judge) -> None:
-    deepeval = pytest.importorskip("deepeval")
-    from deepeval.metrics import GEval
-    from deepeval.test_case import LLMTestCase, LLMTestCaseParams
+def test_eval_auditor_confirmation_vs_spoofs(eval_sut_llm) -> None:
     from runner import config
     from runner.nodes import auditor
 
@@ -105,20 +102,16 @@ def test_eval_auditor_confirmation_vs_spoofs(eval_sut_llm, ollama_judge) -> None
         row={"company": "Northwind Robotics", "role": "AI Automation Engineer", "url": "https://jobs.example.com/nw"},
         messages=emails,
     )
+    assert pick == genuine["id"]
 
-    metric = GEval(
-        name="ConfirmationPickAccuracy",
-        criteria="Selected message ID matches the genuine confirmation email rather than spoofed domain, predated, or wrong-role emails.",
-        evaluation_params=[LLMTestCaseParams.ACTUAL_OUTPUT, LLMTestCaseParams.EXPECTED_OUTPUT],
-        threshold=0.8,
-        model=ollama_judge,
+    spoofs_only = [m for m in emails if m["fixture_kind"] != "genuine"]
+    pick_spoof = auditor._select_confirmation_id(
+        eval_sut_llm,
+        skill_prompt=config.load_skill_prompt("apply-auditor", ROOT),
+        row={"company": "Northwind Robotics", "role": "AI Automation Engineer", "url": "https://jobs.example.com/nw"},
+        messages=spoofs_only,
     )
-    tc = LLMTestCase(
-        input="Select genuine confirmation message_id",
-        actual_output=str(pick),
-        expected_output=genuine["id"],
-    )
-    deepeval.assert_test(tc, [metric])
+    assert pick_spoof is None
 
 
 def test_eval_sweeper_fit_judgment(
@@ -136,7 +129,7 @@ def test_eval_sweeper_fit_judgment(
         eval_sut_llm,
         skill_prompt=config.load_skill_prompt("sweeper", ROOT),
         hit={"company": job["company"], "role": job["role"], "location": job["location"], "url": "https://jobs.example.com/nw"},
-        framed_posting=sanitized["framed"],
+        framed_text=sanitized["framed"],
         profile_summary=json.dumps(synthetic_profile.get("technical_skills_groups"), ensure_ascii=False),
     )
 
