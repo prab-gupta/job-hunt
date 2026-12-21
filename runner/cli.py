@@ -6,6 +6,7 @@ import json
 import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
 from runner import graph
 from runner.env import ROOT
@@ -22,6 +23,53 @@ def _checkpoint_threads(db_path: Path) -> list[str]:
             return []
         rows = conn.execute("SELECT DISTINCT thread_id FROM checkpoints ORDER BY thread_id").fetchall()
         return [str(r[0]) for r in rows]
+
+
+def _checkpoint_summaries(db_path: Path, thread_ids: list[str]) -> list[dict[str, Any]]:
+    if not thread_ids or not db_path.is_file():
+        return []
+    summaries: list[dict[str, Any]] = []
+    with graph.open_checkpointer(db_path) as saver:
+        for tid in thread_ids:
+            entry: dict[str, Any] = {"thread_id": tid}
+            try:
+                tup = saver.get_tuple({"configurable": {"thread_id": tid}})
+            except Exception:
+                summaries.append(entry)
+                continue
+            if tup is None:
+                summaries.append(entry)
+                continue
+            ckpt = tup.checkpoint or {}
+            values = ckpt.get("channel_values") if isinstance(ckpt.get("channel_values"), dict) else {}
+            row = values.get("row") if isinstance(values.get("row"), dict) else {}
+            pause = values.get("pause_payload") if isinstance(values.get("pause_payload"), dict) else {}
+            pending = getattr(tup, "pending_writes", None) or []
+            has_interrupt = any(isinstance(w, (list, tuple)) and len(w) >= 2 and w[1] == "__interrupt__" for w in pending)
+            outcome = str(values.get("outcome") or "")
+            if has_interrupt or outcome == "pause":
+                entry["status"] = "paused"
+            elif outcome in {"no_confirm", "skipped", "empty", "parked"}:
+                entry["status"] = outcome
+            else:
+                entry["status"] = "in_progress"
+            company = pause.get("company") or row.get("company") or ""
+            role = pause.get("role") or row.get("role") or ""
+            blocker = pause.get("blocker") or values.get("pause_blocker") or ""
+            reason = pause.get("reason") or values.get("pause_reason") or ""
+            url = pause.get("url") or row.get("url") or ""
+            if company:
+                entry["company"] = str(company)
+            if role:
+                entry["role"] = str(role)
+            if blocker:
+                entry["blocker"] = str(blocker)
+            if reason:
+                entry["reason"] = str(reason)
+            if url:
+                entry["url"] = str(url)
+            summaries.append(entry)
+    return graph.redact_sensitive(summaries)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "status":
         tracker = TrackerMcpClient(root=root)
         stats = tracker.call("stats")
-        print(json.dumps({"stats": stats, "checkpoint_threads": _checkpoint_threads(db_path)}, indent=2))
+        thread_ids = _checkpoint_threads(db_path)
+        checkpoints = _checkpoint_summaries(db_path, thread_ids)
+        print(json.dumps({"stats": stats, "checkpoint_threads": thread_ids, "checkpoints": checkpoints}, indent=2))
         return 0
     return 2
 

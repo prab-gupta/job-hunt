@@ -1,16 +1,19 @@
 """Serial constrained chrome-devtools MCP wrapper, password sentinel injection, and Gmail OTP extraction."""
 from __future__ import annotations
 
+import base64
 import re
 import threading
 import urllib.parse
 from contextlib import contextmanager
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Iterator
 
 from runner import config, guards
 from runner.env import ROOT, RunnerEnvConfig
 from runner.mcp_clients import ChromeDevtoolsMcpClient, GmailMcpClient
+from runner.nodes import auditor
 
 PASSWORD_SENTINEL = "<<JOBS_ACCOUNT_PASSWORD>>"
 BROWSER_SEMAPHORE = threading.BoundedSemaphore(1)
@@ -33,13 +36,144 @@ _ALLOWED_TOOLS = frozenset(
         "upload_file",
     }
 )
-_OTP_RE = re.compile(r"(?i)(?:code|otp|pin|passcode|verification)[^0-9]{0,24}(\d{4,8})\b|\b(\d{4,8})\b[^0-9]{0,20}(?:code|otp|pin|passcode)")
+_OTP_RE = re.compile(
+    r"(?i)(?:code|otp|pin|passcode|verification)[^0-9]{0,24}(\d{4,8})\b|\b(\d{4,8})\b[^0-9]{0,20}(?:code|otp|pin|passcode)"
+)
+_URL_RE = re.compile(r"https?://[^\s)\]>'\"]+")
+_FREE_MAIL_DOMAINS = (
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+    "me.com", "proton.me", "protonmail.com", "aol.com",
+)
+_ATS_DOMAINS = (
+    "greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "myworkday.com", "myworkdayjobs.com",
+    "smartrecruiters.com", "recruitee.com", "teamtailor.com", "bamboohr.com", "jobvite.com", "icims.com",
+    "successfactors.com", "successfactors.eu", "personio.de", "personio.com", "breezy.hr", "welcomekit.co",
+    "welcometothejungle.com",
+)
+_COMPANY_SUFFIXES = {
+    "inc", "ltd", "llc", "gmbh", "srl", "spa", "sa", "ag", "bv", "nv", "plc", "corp",
+    "corporation", "group", "limited", "as", "aps", "ab", "oy", "co", "company",
+}
 
 
 def _same_origin(active_url: str, expected_url: str) -> bool:
     a = urllib.parse.urlsplit((active_url or "").strip())
     b = urllib.parse.urlsplit((expected_url or "").strip())
     return bool(a.scheme and b.scheme and a.scheme.lower() == b.scheme.lower() and a.netloc.lower() == b.netloc.lower())
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").casefold())
+
+
+def _company_token(company: str) -> str:
+    words = re.findall(r"[a-z0-9]+", (company or "").casefold())
+    while len(words) > 1 and words[-1] in _COMPANY_SUFFIXES:
+        words.pop()
+    return "".join(words)
+
+
+def _domain_in(domain: str, suffixes: tuple[str, ...]) -> bool:
+    return any(domain == entry or domain.endswith("." + entry) for entry in suffixes)
+
+
+def _header_value(msg: dict[str, Any], name: str) -> str:
+    fn = getattr(auditor, "header_value", None)
+    if callable(fn):
+        return str(fn(msg, name) or "")
+    payload = msg.get("payload") if isinstance(msg.get("payload"), dict) else {}
+    for hdr in payload.get("headers") or []:
+        if isinstance(hdr, dict) and str(hdr.get("name", "")).lower() == name.lower():
+            return str(hdr.get("value") or "")
+    return str(msg.get(name.lower()) or msg.get(name) or "")
+
+
+def _decode_b64url(data: str) -> str:
+    if not data:
+        return ""
+    padded = data + "=" * (-len(data) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
+def _extract_payload_text(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    chunks: list[str] = []
+    body = payload.get("body")
+    if isinstance(body, dict) and isinstance(body.get("data"), str):
+        chunks.append(_decode_b64url(body["data"]))
+    for part in payload.get("parts") or []:
+        chunks.append(_extract_payload_text(part))
+    return "\n".join(c for c in chunks if c)
+
+
+def _extract_body_text(msg: dict[str, Any]) -> str:
+    fn = getattr(auditor, "extract_body_text", None)
+    if callable(fn):
+        return str(fn(msg) or "")
+    parts = [
+        str(msg.get("body") or ""),
+        str(msg.get("text") or ""),
+        _extract_payload_text(msg.get("payload")),
+    ]
+    return "\n".join(p for p in parts if p)
+
+
+def _verify_otp_sender(sender: str, company: str) -> bool:
+    """Reject free-mail and unrelated sender domains for verification OTP emails."""
+    _name, address = parseaddr(sender or "")
+    if address.count("@") != 1:
+        return False
+    domain = address.rsplit("@", 1)[1].strip().lower().rstrip(".")
+    if not domain or "." not in domain or " " in address:
+        return False
+    if _domain_in(domain, _FREE_MAIL_DOMAINS):
+        return False
+    token = _company_token(company)
+    labels = [_squash(label) for label in domain.split(".")[:-1]]
+    return bool((token and token in labels) or _domain_in(domain, _ATS_DOMAINS))
+
+
+def _extract_selected_page_url(result: Any) -> str:
+    if isinstance(result, dict):
+        pages = result.get("pages")
+        if isinstance(pages, list):
+            return _extract_selected_page_url(pages)
+        if result.get("url"):
+            return str(result["url"]).strip()
+        if isinstance(result.get("text"), str):
+            text = result["text"]
+            for line in text.splitlines():
+                if "[selected]" in line.lower() or "(selected)" in line.lower():
+                    m = _URL_RE.search(line)
+                    if m:
+                        return m.group(0)
+            urls = _URL_RE.findall(text)
+            return urls[0] if len(urls) == 1 else ""
+        return ""
+    if isinstance(result, list):
+        for page in result:
+            if isinstance(page, dict) and (page.get("selected") or page.get("isSelected") or page.get("active")):
+                if page.get("url"):
+                    return str(page["url"]).strip()
+        if len(result) == 1 and isinstance(result[0], dict) and result[0].get("url"):
+            return str(result[0]["url"]).strip()
+        return ""
+    if isinstance(result, str):
+        return _extract_selected_page_url({"text": result})
+    return ""
+
+
+def active_page_url(cdp: ChromeDevtoolsMcpClient | Any) -> str:
+    """Best-effort query of the selected Chrome tab's live URL via `list_pages`."""
+    try:
+        res = cdp.call_tool("list_pages", {})
+    except Exception:
+        return ""
+    return _extract_selected_page_url(res)
 
 
 @contextmanager
@@ -60,7 +194,10 @@ def acquire_browser_slot(
     finally:
         try:
             if token:
-                guards.release_lease(token, root=root)
+                try:
+                    guards.release_lease(token, root=root)
+                except guards.GateRefusedError:
+                    pass
         finally:
             BROWSER_SEMAPHORE.release()
 
@@ -106,6 +243,15 @@ class ConstrainedBrowserSession:
         if PASSWORD_SENTINEL in value:
             if not _same_origin(active_url, self.posting_url):
                 raise PermissionError(f"Refusing password injection on mismatched origin: {active_url!r} != {self.posting_url!r}")
+            try:
+                pages_res = self.cdp.call_tool("list_pages", {})
+            except Exception as exc:
+                raise PermissionError(f"Refusing password injection: unable to query live active tab URL ({exc})") from exc
+            live_url = _extract_selected_page_url(pages_res)
+            if not live_url:
+                raise PermissionError("Refusing password injection: list_pages returned no active tab URL")
+            if not _same_origin(live_url, self.posting_url):
+                raise PermissionError(f"Refusing password injection on mismatched live origin: {live_url!r} != {self.posting_url!r}")
             if not self.env_cfg.jobs_account_password:
                 raise PermissionError("JOBS_ACCOUNT_PASSWORD is empty in .env and .secrets/job-accounts.env")
             actual = value.replace(PASSWORD_SENTINEL, self.env_cfg.jobs_account_password)
@@ -142,11 +288,18 @@ def fetch_otp_from_gmail(gmail: GmailMcpClient | Any, *, company: str, candidate
         if not item_id:
             continue
         msg = gmail.read_message(item_id)
+        sender = _header_value(msg, "From")
+        if not _verify_otp_sender(sender, company):
+            continue
+        subject = _header_value(msg, "Subject")
         hay = " ".join(
-            str(msg.get(k) or "")
-            for k in ("subject", "snippet", "body", "text")
+            [
+                subject,
+                str(msg.get("snippet") or ""),
+                _extract_body_text(msg),
+            ]
         )
         m = _OTP_RE.search(hay)
         if m:
             return m.group(1) or m.group(2)
-    raise RuntimeError(f"No verification OTP found in Gmail for {company!r}")
+    raise RuntimeError(f"No verified verification OTP found in Gmail for {company!r}")
