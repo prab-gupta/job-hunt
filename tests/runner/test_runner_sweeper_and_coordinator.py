@@ -243,6 +243,17 @@ def test_sweeper_search_portal_cli_flags_formats_errors_and_timeout(tmp_path: Pa
             sweeper.search_portal_cli(tmp_path / "freehire-search/cli/src/cli.ts", query="AI", root=tmp_path)
 
 
+def test_sweeper_freehire_discovery_omits_descriptions_other_portals_unchanged() -> None:
+    from runner.nodes import sweeper
+
+    fh = sweeper._build_portal_search_args("freehire-search", query="AI", location="Remote (EU)", jobage=14, limit=20)
+    assert "--no-description" in fh
+    assert fh[fh.index("--limit") + 1] == "20"
+    for portal in ("linkedin-search", "jobindex-search", "jobbank-search", "jobdanmark-search", "jobnet-search"):
+        args = sweeper._build_portal_search_args(portal, query="AI", location="Remote", jobage=14, limit=20)
+        assert "--no-description" not in args
+
+
 def test_sweeper_default_queries_from_profile(tmp_path: Path) -> None:
     from runner.nodes import sweeper
 

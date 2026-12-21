@@ -174,6 +174,7 @@ def _build_portal_search_args(
             city = loc.split(",", 1)[0].strip()
             if city:
                 args.extend(["--city", city])
+        args.append("--no-description")  # discovery never reads hit bodies; fetcher does
         return args
     if portal_name == "jobindex-search":
         return ["search", "-q", query, "--jobage", str(jobage), "--limit", str(limit), "--format", "json"]
