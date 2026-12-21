@@ -51,6 +51,9 @@ SKILL_POLICY_EXCERPTS: dict[str, str] = {
 - Never solve or bypass a captcha: keep needs_you with blocker captcha. Anti-AI and own-words questions go back to the candidate unanswered.
 - Never set submitted. After an ATS accept: needs_you, blocker no_confirm, acceptance evidence in notes, gate receipts attached.
 - Statuses: needs_you, skipped, failed (explicit ATS rejection only). Blockers only: login, upload, eligibility, no_confirm, other, captcha. Never awaiting_confirm, account_password_unset, missing_fact, missing_document or free text.
+- Never enter payment or ID details; park the row. Never claim anything in the profile's `forbidden_claims`, or any skill or language not in the profile.
+- Single-number salary fields use the low end of the declared range; never negotiate. Never leave a cover-letter field blank, even when optional.
+- Privacy defaults: decline non-essential cookies; leave optional consents unchecked.
 - Browser: strictly sequential, `tools/browser_guard.py acquire`, attach only to CDP 127.0.0.1:9222, never launch Chrome. cdp_unreachable means needs_you/other.
 - Write only via update_row and release_claim. Never edit the tracker CSV by hand. Do not commit.""",
 }

@@ -723,3 +723,46 @@ def test_snapshot_framed_compact_false_is_full_snapshot() -> None:
     full = session.snapshot_framed(compact=False)
     assert full == browser.config.frame_untrusted(raw, source=session.posting_url)
     assert "decor 5" in full
+
+
+# --- review follow-ups (token-reduction branch) ---
+
+
+def test_compact_snapshot_keeps_group_question_turnstile_and_link_only_pages() -> None:
+    from runner.nodes import browser
+
+    form = "\n".join([
+        'uid=1_0 RootWebArea "Apply"',
+        'uid=1_1 heading "Careers" level="1"',
+        'uid=1_2 group "Are you legally authorized to work in the EU?"',
+        'uid=1_3 radio "Yes"',
+        'uid=1_4 radio "No"',
+        'uid=1_5 Iframe "Cloudflare Turnstile challenge"',
+        'uid=1_6 button "Submit"',
+        'uid=1_7 paragraph "boilerplate filler text that should be dropped entirely"',
+    ])
+    out = browser.compact_snapshot(form)
+    assert "legally authorized to work" in out and "Turnstile" in out and 'radio "No"' in out
+    assert "boilerplate filler" not in out
+    link_only = 'uid=1_0 RootWebArea "Job"\nuid=1_1 link "Home"\nuid=1_2 StaticText "This job is no longer available"'
+    assert browser.compact_snapshot(link_only) == link_only  # no form controls -> full snapshot
+
+
+@pytest.mark.parametrize("needle", ["payment", "forbidden_claims", "low end", "cookies", "cover-letter"])
+def test_drainer_policy_excerpt_keeps_form_filling_rules(needle: str) -> None:
+    from runner import config
+
+    assert needle in config.SKILL_POLICY_EXCERPTS["needs-you-drainer"]
+
+
+def test_auditor_prefilter_constants_match_tracker_server() -> None:
+    import importlib.util
+
+    from runner.nodes import auditor
+
+    spec = importlib.util.spec_from_file_location("tracker_server_for_parity", ROOT / "mcp/tracker-server/server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    assert set(auditor._FREE_MAIL_DOMAINS) == set(server.FREE_MAIL_DOMAINS)
+    assert set(auditor._ATS_DOMAINS) == set(server.ATS_DOMAINS)
+    assert set(auditor._COMPANY_SUFFIXES) == set(server.COMPANY_SUFFIXES)

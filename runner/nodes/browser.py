@@ -209,9 +209,13 @@ _INTERACTIVE_ROLES = frozenset({
 _SNAPSHOT_ROLE_RE = re.compile(r"^\s*uid=\S+\s+([\w-]+)")
 _SNAPSHOT_KEEP_RE = re.compile(
     r"alert|error|invalid|required|captcha|recaptcha|hcaptcha|verify you are human|security check|"
-    r"upload|attached|application received|thank you|submitted|confirmation",
+    r"upload|attached|application received|thank you|submitted|confirmation|"
+    r"own words|\bAI\b|ChatGPT|generative|artificial intelligence|payment|credit card|passport|visa|sponsorship|"
+    r"turnstile|cloudflare|challenge|not a robot|human verification|verification code|one-time|\botp\b|sign in|log in|password|no longer|unavailable|closed|expired|not accepting",
     re.IGNORECASE,
 )
+# Roles that count as a real form (links alone must not defeat the full-snapshot fallback).
+_FORM_ROLES = _INTERACTIVE_ROLES - {"link", "menuitem", "menuitemcheckbox", "menuitemradio"}
 
 
 def compact_snapshot(raw: str) -> str:
@@ -221,18 +225,22 @@ def compact_snapshot(raw: str) -> str:
     """
     lines = (raw or "").splitlines()
     keep: set[int] = set()
-    interactive = 0
+    form_controls = 0
     for i, line in enumerate(lines):
         m = _SNAPSHOT_ROLE_RE.match(line)
         role = m.group(1).lower() if m else ""
         if role in _INTERACTIVE_ROLES:
-            interactive += 1
+            form_controls += role in _FORM_ROLES
             keep.add(i)
-            if i > 0 and _SNAPSHOT_ROLE_RE.match(lines[i - 1]) and _SNAPSHOT_ROLE_RE.match(lines[i - 1]).group(1).lower() == "statictext":
-                keep.add(i - 1)
+            # question/label context: up to 2 preceding non-interactive lines that carry a quoted name
+            for j in (i - 1, i - 2):
+                if j >= 0 and j not in keep and '"' in lines[j]:
+                    mj = _SNAPSHOT_ROLE_RE.match(lines[j])
+                    if mj and mj.group(1).lower() not in _INTERACTIVE_ROLES:
+                        keep.add(j)
         elif _SNAPSHOT_KEEP_RE.search(line):
             keep.add(i)
-    if not interactive:
+    if not form_controls:
         return raw
     return "\n".join(lines[i] for i in sorted(keep))
 
