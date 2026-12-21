@@ -206,39 +206,58 @@ _INTERACTIVE_ROLES = frozenset({
     "textbox", "searchbox", "combobox", "listbox", "option", "checkbox", "radio", "button",
     "link", "spinbutton", "slider", "switch", "menuitem", "menuitemcheckbox", "menuitemradio",
 })
-_SNAPSHOT_ROLE_RE = re.compile(r"^\s*uid=\S+\s+([\w-]+)")
+# chrome-devtools-mcp lines look like `uid=1_12 combobox ... value="x"`; text nodes carry no role: `uid=1_11 "Label"`.
+_SNAPSHOT_ROLE_RE = re.compile(r'^\s*uid=\S+\s+(?:([A-Za-z][\w-]*)|")')
 _SNAPSHOT_KEEP_RE = re.compile(
     r"alert|error|invalid|required|captcha|recaptcha|hcaptcha|verify you are human|security check|"
     r"upload|attached|application received|thank you|submitted|confirmation|"
     r"own words|\bAI\b|ChatGPT|generative|artificial intelligence|payment|credit card|passport|visa|sponsorship|"
-    r"turnstile|cloudflare|challenge|not a robot|human verification|verification code|one-time|\botp\b|sign in|log in|password|no longer|unavailable|closed|expired|not accepting",
+    r"turnstile|cloudflare|challenge|not a robot|human verification|verification code|one-time|\botp\b|"
+    r"sign in|log in|password|no longer|unavailable|closed|expired|not accepting",
     re.IGNORECASE,
 )
 # Roles that count as a real form (links alone must not defeat the full-snapshot fallback).
 _FORM_ROLES = _INTERACTIVE_ROLES - {"link", "menuitem", "menuitemcheckbox", "menuitemradio"}
+# Structural/alert roles always kept: section titles and banners the inspect LLM must see.
+_STRUCTURE_ROLES = frozenset({"heading", "form", "dialog", "alert", "alertdialog", "status", "iframe", "legend", "group", "radiogroup"})
+_LABEL_LOOKBACK = 3
+
+
+def _snapshot_role(line: str) -> str:
+    m = _SNAPSHOT_ROLE_RE.match(line)
+    if not m:
+        return ""
+    return (m.group(1) or "statictext").lower()
+
+
+def snapshot_text(raw: Any) -> str:
+    """Unwrap the MCP client's `{"text": ...}` envelope; a stringified dict would collapse the tree onto one line."""
+    if isinstance(raw, dict) and "text" in raw:
+        return str(raw["text"])
+    return str(raw)
 
 
 def compact_snapshot(raw: str) -> str:
-    """Keep interactive controls (with their uids), their StaticText label, and alert/upload/confirmation lines.
+    """Keep form controls (with uids), the text nodes that label them, headings/banners, and alert/upload/confirmation lines.
 
-    Falls back to the full snapshot when no interactive control survives, so the LLM never sees an empty form.
+    Falls back to the full snapshot when no form control survives (closed posting, login wall, link-only page).
     """
     lines = (raw or "").splitlines()
     keep: set[int] = set()
     form_controls = 0
     for i, line in enumerate(lines):
-        m = _SNAPSHOT_ROLE_RE.match(line)
-        role = m.group(1).lower() if m else ""
+        role = _snapshot_role(line)
         if role in _INTERACTIVE_ROLES:
             form_controls += role in _FORM_ROLES
             keep.add(i)
-            # question/label context: up to 2 preceding non-interactive lines that carry a quoted name
-            for j in (i - 1, i - 2):
-                if j >= 0 and j not in keep and '"' in lines[j]:
-                    mj = _SNAPSHOT_ROLE_RE.match(lines[j])
-                    if mj and mj.group(1).lower() not in _INTERACTIVE_ROLES:
-                        keep.add(j)
-        elif _SNAPSHOT_KEEP_RE.search(line):
+            # question/label context: walk back over non-control lines (text nodes, headings) up to the lookback
+            for j in range(i - 1, max(i - 1 - _LABEL_LOOKBACK, -1), -1):
+                rj = _snapshot_role(lines[j])
+                if rj in _INTERACTIVE_ROLES:
+                    break
+                if rj in ("statictext", "heading", "group", "legend", "radiogroup"):
+                    keep.add(j)
+        elif role in _STRUCTURE_ROLES or _SNAPSHOT_KEEP_RE.search(line):
             keep.add(i)
     if not form_controls:
         return raw
@@ -279,7 +298,7 @@ class ConstrainedBrowserSession:
         return self.cdp.call_tool(tool_name, args)
 
     def snapshot_framed(self, compact: bool = True) -> str:
-        raw = str(self.call_safe("take_snapshot", {}))
+        raw = snapshot_text(self.call_safe("take_snapshot", {}))
         if compact:
             raw = compact_snapshot(raw)
         return config.frame_untrusted(raw, source=self.posting_url)

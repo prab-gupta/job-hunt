@@ -766,3 +766,40 @@ def test_auditor_prefilter_constants_match_tracker_server() -> None:
     assert set(auditor._FREE_MAIL_DOMAINS) == set(server.FREE_MAIL_DOMAINS)
     assert set(auditor._ATS_DOMAINS) == set(server.ATS_DOMAINS)
     assert set(auditor._COMPANY_SUFFIXES) == set(server.COMPANY_SUFFIXES)
+
+
+# --- live chrome-devtools-mcp snapshots (captured 2026-12-21 from public Lever/Ashby pages) ---
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_compact_snapshot_on_live_lever_form_keeps_every_control_and_label() -> None:
+    import re
+
+    from runner.nodes import browser
+
+    raw = (FIXTURES / "live_snapshot_lever_form.txt").read_text(encoding="utf-8")
+    out = browser.compact_snapshot(raw)
+    control = re.compile(r"^\s*uid=\S+ (textbox|combobox|checkbox|button|option)\b", re.M)
+    assert control.findall(raw) == control.findall(out)  # no form control lost
+    for must in ("SUBMIT APPLICATION", "right to work in the location", "WORK ELIGIBILITY",
+                 "Which City are you currently located in?", "Resume/CV: No file chosen"):
+        assert must in out
+    assert len(out) < len(raw)
+
+
+@pytest.mark.parametrize("name", ["lever_404", "ashby_not_found"])
+def test_compact_snapshot_on_live_dead_posting_returns_full_page(name: str) -> None:
+    from runner.nodes import browser
+
+    raw = (FIXTURES / f"live_snapshot_{name}.txt").read_text(encoding="utf-8")
+    assert browser.compact_snapshot(raw) == raw  # no form controls -> inspect LLM sees the closed-job text
+
+
+def test_snapshot_text_unwraps_mcp_envelope_so_tree_keeps_its_lines() -> None:
+    from runner.nodes import browser
+
+    raw = (FIXTURES / "live_snapshot_lever_form.txt").read_text(encoding="utf-8")
+    assert browser.snapshot_text({"text": raw}) == raw
+    assert "\\n" not in browser.snapshot_text({"text": raw})  # a str(dict) repr would escape newlines
+    assert browser.snapshot_text("plain") == "plain"
