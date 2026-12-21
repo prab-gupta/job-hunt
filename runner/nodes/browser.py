@@ -4,10 +4,12 @@ from __future__ import annotations
 import base64
 import re
 import threading
+import time
 import urllib.parse
 from contextlib import contextmanager
 from email.utils import parseaddr
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Iterator
 
 from runner import config, guards
@@ -295,12 +297,100 @@ def compact_snapshot(raw: str) -> str:
     return "\n".join(lines[i] for i in sorted(keep))
 
 
+@contextmanager
+def cdp_session(cdp: Any) -> Iterator[Any]:
+    """Hold one chrome-devtools-mcp process open for a browser session (page ids and uids are process-local).
+
+    Clients without `session()` (test fakes, already-persistent clients) are used as-is.
+    """
+    if not isinstance(cdp, ChromeDevtoolsMcpClient):
+        yield cdp
+        return
+    with cdp.session() as live:
+        yield live
+
+
+_SNAPSHOT_LINE_RE = re.compile(r'^\s*uid=(\S+)\s+(?:([A-Za-z][\w-]*)\s*)?(?:"([^"]*)")?(.*)$')
+_UPLOAD_HINT_RE = re.compile(r"attach|upload|choose file|browse|no file chosen|drop.{0,12}file|select file", re.IGNORECASE)
+_UPLOAD_EXCLUDE_RE = re.compile(r"^\s*(remove|delete|clear)\b", re.IGNORECASE)
+_COVER_RE = re.compile(r"cover|motivation|anschreiben|presentazione|lettre", re.IGNORECASE)
+_CV_RE = re.compile(r"resume|\bcv\b|curriculum|lebenslauf", re.IGNORECASE)
+_SAFE_UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")  # real uids look like 1_29; the charset blocks injection via page text
+
+
+def parse_snapshot_lines(raw: str) -> dict[str, tuple[str, str]]:
+    """Map every `uid` in a chrome-devtools snapshot to `(role, accessible name)`; text nodes get role `statictext`."""
+    out: dict[str, tuple[str, str]] = {}
+    for line in (raw or "").splitlines():
+        m = _SNAPSHOT_LINE_RE.match(line)
+        if m and _SAFE_UID_RE.match(m.group(1)):
+            role = (m.group(2) or ("statictext" if m.group(3) is not None else "")).lower()
+            out[m.group(1)] = (role, m.group(3) or "")
+    return out
+
+
+def find_upload_uids(raw: str) -> dict[str, str]:
+    """Locate file-upload controls in a snapshot: `{"cv": uid, "cover": uid}` (only the kinds found).
+
+    Pure text parsing of untrusted page content; returned uids are validated to the `<n>_<n>` shape.
+    """
+    lines = (raw or "").splitlines()
+    cands: list[tuple[str, str, str]] = []  # (kind, role, uid)
+    for i, line in enumerate(lines):
+        m = _SNAPSHOT_LINE_RE.match(line)
+        if not m or not _SAFE_UID_RE.match(m.group(1)):
+            continue
+        role, name = (m.group(2) or "").lower(), m.group(3) or ""
+        if role not in ("button", "link", "textbox") or _UPLOAD_EXCLUDE_RE.match(name):
+            continue
+        if not _UPLOAD_HINT_RE.search(f"{name} {m.group(4)}"):
+            continue
+        context = f"{name} {m.group(4)}"
+        for j in range(i - 1, max(i - 4, -1), -1):
+            pm = _SNAPSHOT_LINE_RE.match(lines[j])
+            prole = ((pm.group(2) or ("statictext" if pm and pm.group(3) is not None else "")) if pm else "").lower()
+            if prole in ("button", "textbox", "combobox", "checkbox", "radio"):
+                break
+            context += " " + (pm.group(3) or "" if pm else "")
+        kind = "cover" if _COVER_RE.search(context) else "cv" if _CV_RE.search(context) else "unknown"
+        cands.append((kind, role, m.group(1)))
+
+    def pick(kind: str) -> str | None:
+        pool = [c for c in cands if c[0] == kind]
+        pool.sort(key=lambda c: c[1] != "button")  # prefer the real control over its wrapping link
+        return pool[0][2] if pool else None
+
+    found: dict[str, str] = {}
+    cv, cover = pick("cv"), pick("cover")
+    unknown = [c for c in cands if c[0] == "unknown"]
+    if cv is None and unknown:
+        cv = unknown.pop(0)[2]
+    if cover is None and unknown:
+        cover = unknown.pop(0)[2]
+    if cv:
+        found["cv"] = cv
+    if cover:
+        found["cover"] = cover
+    return found
+
+
+@dataclass
+class PageRead:
+    """Result of `ConstrainedBrowserSession.read_page`: a framed snapshot, or a screenshot when the snapshot failed."""
+
+    framed: str | None = None
+    screenshot: Path | None = None
+    reason: str = ""
+
+
 class ConstrainedBrowserSession:
     """Wraps `chrome-devtools` MCP calls to prevent local file reads, un-staged uploads, and premature submits."""
 
     # Newer chrome-devtools-mcp servers require `pageId` on page-scoped tools; learned from the first rejection.
     _needs_page_id = False
     _page_id: int | None = None
+    _latest: dict[str, tuple[str, str]] = {}
+    _history: dict[str, tuple[str, str]] = {}
 
     def __init__(
         self,
@@ -325,6 +415,11 @@ class ConstrainedBrowserSession:
             scheme = urllib.parse.urlsplit(target).scheme.lower()
             if scheme not in {"http", "https"}:
                 raise PermissionError(f"Disallowed URL scheme in navigate_page: {target!r}")
+        elif tool_name == "take_screenshot":
+            shots = (self.root / "browser_sandbox/screenshots").resolve()
+            target = Path(str(args.get("filePath") or "")).resolve()
+            if not args.get("filePath") or not target.is_relative_to(shots):
+                raise PermissionError(f"take_screenshot filePath must be under {shots}")
         elif tool_name == "upload_file":
             raw_path = str(args.get("filePath") or args.get("path") or "")
             resolved = Path(raw_path).resolve()
@@ -333,7 +428,65 @@ class ConstrainedBrowserSession:
         result = self._cdp_call(tool_name, args)
         if tool_name == "navigate_page":
             self._page_id = None  # the tab list may have changed; re-resolve on next use
+        elif tool_name == "take_snapshot":
+            self._record_snapshot(snapshot_text(result))
         return result
+
+    def _record_snapshot(self, text: str) -> None:
+        parsed = parse_snapshot_lines(text)
+        if parsed:
+            self._latest = parsed
+            self._history = {**self._history, **parsed}
+
+    def resolve_uid(self, uid: str, label: str = "") -> str:
+        """Return a uid valid in the latest snapshot of this process (uids from other snapshots/processes go stale).
+
+        Matches on the remembered role/name (or the supplied label); refuses rather than guesses when ambiguous.
+        """
+        if not uid:
+            return uid
+        if not self._latest:
+            self.call_safe("take_snapshot", {})
+        latest = self._latest
+        want = (label or "").strip().lower()
+        if uid in latest and (not want or not latest[uid][1] or want in latest[uid][1].lower()):
+            return uid
+        role, name = self._history.get(uid, (None, label))
+        name = (name or "").strip().lower()
+        suffix = uid.split("_", 1)[-1]
+        pool = [u for u, (r, _n) in latest.items() if r in _INTERACTIVE_ROLES and (role is None or r == role)]
+        if name:
+            hits = [u for u in pool if name in latest[u][1].lower()]
+        else:
+            hits = [u for u in pool if u.split("_", 1)[-1] == suffix]
+        if len(hits) != 1:
+            raise PermissionError(f"cannot re-resolve stale uid {uid!r} (label {label!r}): {len(hits)} candidates")
+        return hits[0]
+
+    def upload_uids(self) -> dict[str, str]:
+        """Fresh full snapshot -> file-upload control uids for this process (`cv`, `cover`)."""
+        return find_upload_uids(snapshot_text(self.call_safe("take_snapshot", {})))
+
+    def capture_screenshot(self) -> Path:
+        shots = (self.root / "browser_sandbox/screenshots")
+        shots.mkdir(parents=True, exist_ok=True)
+        path = shots / f"shot-{int(time.time() * 1000)}.png"
+        self.call_safe("take_screenshot", {"filePath": str(path), "format": "png"})
+        if not path.is_file() or path.stat().st_size == 0:
+            raise McpUnavailableError(f"take_screenshot produced no image at {path}")
+        return path
+
+    def read_page(self, *, compact: bool = True) -> PageRead:
+        """Framed snapshot when readable; otherwise a screenshot (snapshot error, empty tree, or no uid lines)."""
+        reason = ""
+        try:
+            framed = self.snapshot_framed(compact=compact)
+            if len(parse_snapshot_lines(framed)) >= 2:
+                return PageRead(framed=framed)
+            reason = "snapshot contained no readable page tree"
+        except McpUnavailableError as exc:
+            reason = f"snapshot failed: {exc}"
+        return PageRead(screenshot=self.capture_screenshot(), reason=reason)
 
     def _resolve_page_id(self) -> int:
         if self._page_id is None:

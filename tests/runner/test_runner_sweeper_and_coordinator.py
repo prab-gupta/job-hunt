@@ -510,7 +510,7 @@ def test_sweeper_browser_only_hits_and_framed_metadata(
 
     def _cdp_call(tool: str, args: dict):
         if tool == "take_snapshot":
-            return {"text": "<html><body><h1>AI Eng</h1><p>Python and Playwright engineer with 2 years experience in Remote EU.</p></body></html>"}
+            return {"text": 'uid=1_0 RootWebArea "AI Eng"\n  uid=1_1 heading "AI Eng" level="1"\n  uid=1_2 "Python and Playwright engineer with 2 years experience in Remote EU."'}
         return {"ok": True}
 
     fake_cdp.call_tool.side_effect = _cdp_call
@@ -575,3 +575,40 @@ def test_coordinator_continues_to_next_row_and_auditor_when_row_1_interrupts(tra
     assert len(state["pauses"]) == 1
     assert state["audit_summary"]["submitted"] == 1
     assert state["sync_result"]["synced"] is True
+
+
+def test_browser_only_fetch_falls_back_to_screenshot_transcription(tracker_root) -> None:
+    from runner.mcp_clients import McpUnavailableError
+    from runner.nodes import sweeper
+
+    class Cdp:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def call_tool(self, name, args=None):
+            self.calls.append(name)
+            if name == "take_snapshot":
+                raise McpUnavailableError("chrome-devtools tool 'take_snapshot' error: page crashed")
+            if name == "take_screenshot":
+                from pathlib import Path
+
+                Path(args["filePath"]).write_bytes(b"\x89PNG\r\n")
+            return {"ok": True}
+
+    class VisionLLM:
+        def with_structured_output(self, schema):
+            return self
+
+        def invoke(self, messages):
+            assert messages[-1]["content"][1]["type"] == "image_url"
+            return {"text": "AI Engineer, Remote EU. Python required."}
+
+    cdp = Cdp()
+    hit = {"url": "https://board.example.com/9"}
+    text = sweeper._fetch_via_browser(hit, cdp=cdp, cdp_url=None, root=tracker_root, env_cfg=None, llm=VisionLLM())
+    assert "AI Engineer" in text and "take_screenshot" in cdp.calls
+    # without an LLM there is nothing to read the picture: the original error semantics are kept
+    import pytest
+
+    with pytest.raises(McpUnavailableError):
+        sweeper._fetch_via_browser(hit, cdp=Cdp(), cdp_url=None, root=tracker_root, env_cfg=None)

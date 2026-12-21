@@ -6,7 +6,9 @@ import concurrent.futures
 import json
 import shlex
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -150,6 +152,81 @@ class BaseStdioMcpClient:
             raise McpUnavailableError(f"MCP call {name!r} failed for {self.spec.command}: {exc}") from exc
 
 
+class PersistentStdioSession:
+    """One long-lived stdio MCP process, so tool state (page ids, snapshot uids) survives between calls.
+
+    chrome-devtools-mcp keeps page ids and snapshot uids in-process; the one-process-per-call wrapper above
+    cannot honour them. The session is opened and closed by a single background task (anyio cancel scopes must
+    not cross tasks); calls run as separate coroutines on its loop.
+    """
+
+    def __init__(self, base: "BaseStdioMcpClient") -> None:
+        self._base = base
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._session: ClientSession | None = None
+        self._stop: asyncio.Event | None = None
+        self._ready = threading.Event()
+        self._error: BaseException | None = None
+
+    async def _main(self) -> None:
+        self._stop = asyncio.Event()
+        try:
+            async with stdio_client(self._base._params()) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    self._session = session
+                    self._ready.set()
+                    await self._stop.wait()
+        except BaseException as exc:  # noqa: BLE001 - surfaced to the opener / caller
+            self._error = exc
+        finally:
+            self._session = None
+            self._ready.set()
+
+    def _thread_main(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(self._main())
+        loop.close()
+
+    def open(self) -> "PersistentStdioSession":
+        self._thread = threading.Thread(target=self._thread_main, name="mcp-persistent", daemon=True)
+        self._thread.start()
+        if not self._ready.wait(self._base.timeout_seconds) or self._session is None:
+            self.close()
+            raise McpUnavailableError(f"MCP session failed to start for {self._base.spec.command}: {self._error!r}")
+        return self
+
+    def call_tool_raw(self, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, str]:
+        if self._session is None or self._loop is None:
+            raise McpUnavailableError(f"MCP session is closed (call {name!r})")
+        timeout = self._base.timeout_seconds
+
+        async def _run() -> tuple[bool, str]:
+            result = await self._session.call_tool(
+                name, arguments or {}, read_timeout_seconds=timedelta(seconds=timeout)
+            )
+            return _extract_result_text(result)
+
+        future = asyncio.run_coroutine_threadsafe(asyncio.wait_for(_run(), timeout=timeout), self._loop)
+        try:
+            return future.result(timeout + 5)
+        except (TimeoutError, asyncio.TimeoutError, concurrent.futures.TimeoutError) as exc:
+            future.cancel()
+            raise McpUnavailableError(f"MCP call {name!r} timed out after {timeout}s") from exc
+        except Exception as exc:
+            raise McpUnavailableError(f"MCP call {name!r} failed: {exc}") from exc
+
+    def close(self) -> None:
+        loop, thread = self._loop, self._thread
+        if loop is not None and self._stop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._stop.set)
+        if thread is not None:
+            thread.join(timeout=15)
+
+
 class TrackerMcpClient:
     """Tracker MCP client with lock-contention backoff and actor boundary enforcement."""
 
@@ -240,8 +317,8 @@ class ChromeDevtoolsMcpClient:
     def list_tools(self) -> list[str]:
         return self._client.list_tools()
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
-        is_error, text = self._client.call_tool_raw(name, arguments or {})
+    @staticmethod
+    def _normalize(name: str, is_error: bool, text: str) -> Any:
         if is_error:
             raise McpUnavailableError(f"chrome-devtools tool {name!r} error: {text}")
         if not text:
@@ -250,6 +327,30 @@ class ChromeDevtoolsMcpClient:
             return json.loads(text)
         except json.JSONDecodeError:
             return {"text": text}
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        is_error, text = self._client.call_tool_raw(name, arguments or {})
+        return self._normalize(name, is_error, text)
+
+    @contextmanager
+    def session(self):
+        """Keep one chrome-devtools-mcp process open so page ids and snapshot uids stay valid across calls."""
+        live = PersistentStdioSession(self._client).open()
+        try:
+            yield _PersistentChromeDevtools(live)
+        finally:
+            live.close()
+
+
+class _PersistentChromeDevtools:
+    """`call_tool` facade over a persistent session (same result normalisation as the one-shot client)."""
+
+    def __init__(self, live: PersistentStdioSession) -> None:
+        self._live = live
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        is_error, text = self._live.call_tool_raw(name, arguments or {})
+        return ChromeDevtoolsMcpClient._normalize(name, is_error, text)
 
 
 class GmailMcpClient:

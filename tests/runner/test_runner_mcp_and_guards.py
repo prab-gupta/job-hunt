@@ -891,3 +891,137 @@ def test_unrelated_mcp_errors_are_not_swallowed_by_page_id_retry(tmp_path: Path)
     session = _page_session(Boom(), tmp_path)
     with pytest.raises(McpUnavailableError, match="crashed"):
         session.call_safe("take_snapshot", {})
+
+
+# --- persistent session, upload uids, uid re-resolution, screenshot fallback ---
+
+STATEFUL_SERVER = FIXTURES / "stateful_mcp_server.py"
+
+
+def test_persistent_session_keeps_server_state_but_one_shot_calls_do_not() -> None:
+    import sys
+
+    from runner.mcp_clients import BaseStdioMcpClient, PersistentStdioSession, StdioSpec
+
+    base = BaseStdioMcpClient(StdioSpec(command=sys.executable, args=[str(STATEFUL_SERVER)], env={}), timeout_seconds=30)
+    assert [base.call_tool_raw("bump")[1] for _ in range(2)] == ["1", "1"]  # new process per call: state lost
+    live = PersistentStdioSession(base).open()
+    try:
+        assert [live.call_tool_raw("bump")[1] for _ in range(3)] == ["1", "2", "3"]
+    finally:
+        live.close()
+    from runner.mcp_clients import McpUnavailableError
+
+    with pytest.raises(McpUnavailableError):
+        live.call_tool_raw("bump")
+
+
+def test_find_upload_uids_live_lever_and_greenhouse_style_and_ignores_remove_buttons() -> None:
+    from runner.nodes import browser
+
+    live = (FIXTURES / "live_snapshot_lever_form.txt").read_text(encoding="utf-8")
+    assert browser.find_upload_uids(live) == {"cv": "1_29"}  # the real control, not the wrapping link 1_27
+    gh = "\n".join([
+        'uid=2_1 StaticText "Resume/CV"', 'uid=2_2 button "Attach"',
+        'uid=2_3 StaticText "Cover Letter"', 'uid=2_4 button "Attach"',
+        'uid=2_5 button "Remove file"', 'uid=2_6 textbox "LinkedIn Profile"',
+    ])
+    assert browser.find_upload_uids(gh) == {"cv": "2_2", "cover": "2_4"}
+    assert browser.find_upload_uids('uid=3_1 heading "Closed"\nuid=3_2 "nothing here"') == {}
+
+
+def test_find_upload_uids_ignores_hostile_uid_shapes() -> None:
+    from runner.nodes import browser
+
+    bad = 'uid=1_5;rm button "Attach resume"\nuid=1 2 button "Upload CV"'
+    assert browser.find_upload_uids(bad) == {}
+
+
+def test_resolve_uid_remaps_stale_uid_by_role_and_name_and_refuses_ambiguity(tmp_path: Path) -> None:
+    cdp = _PageIdCDP()
+    session = _page_session(cdp, tmp_path)
+    session._record_snapshot('uid=1_3 textbox "Email"\nuid=1_4 button "Submit"')
+    session._record_snapshot('uid=2_9 textbox "Email"\nuid=2_10 button "Submit"\nuid=2_11 button "Submit draft"')
+    assert session.resolve_uid("1_3", "Email") == "2_9"
+    assert session.resolve_uid("2_9") == "2_9"  # already valid in the latest snapshot
+    with pytest.raises(PermissionError):
+        session.resolve_uid("1_4", "Submit")  # two buttons contain "submit": refuse, never guess
+    with pytest.raises(PermissionError):
+        session.resolve_uid("9_9", "Nonexistent")
+
+
+def test_screenshot_fallback_when_snapshot_fails_or_is_empty(tmp_path: Path) -> None:
+    from runner.mcp_clients import McpUnavailableError
+    from runner.nodes import browser
+
+    class Cdp(_PageIdCDP):
+        mode = "error"
+
+        def call_tool(self, name, args=None):
+            args = dict(args or {})
+            if name == "take_snapshot":
+                if self.mode == "error":
+                    raise McpUnavailableError("chrome-devtools tool 'take_snapshot' error: renderer crashed")
+                return {"text": "## Latest page snapshot\n"}
+            if name == "take_screenshot":
+                Path(args["filePath"]).write_bytes(b"\x89PNG\r\n")
+                return {"text": "saved"}
+            return super().call_tool(name, args)
+
+    cdp = Cdp()
+    session = _page_session(cdp, tmp_path)
+    read = session.read_page()
+    assert read.framed is None and read.screenshot and read.screenshot.is_file() and "renderer crashed" in read.reason
+    assert read.screenshot.is_relative_to((tmp_path / "browser_sandbox/screenshots").resolve())
+    cdp.mode = "empty"
+    assert session.read_page().screenshot is not None
+    ok = _page_session(_SnapCDP(_lever_raw()), tmp_path)
+    assert ok.read_page().framed is not None  # readable page: no screenshot taken
+
+
+def test_take_screenshot_is_confined_to_the_sandbox_dir(tmp_path: Path) -> None:
+    session = _page_session(_PageIdCDP(), tmp_path)
+    with pytest.raises(PermissionError):
+        session.call_safe("take_screenshot", {"filePath": "/etc/passwd"})
+    with pytest.raises(PermissionError):
+        session.call_safe("take_screenshot", {})
+
+
+def test_screenshot_inspection_always_pauses_and_sends_the_image(tmp_path: Path) -> None:
+    from runner.nodes import drainer
+
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"\x89PNG\r\n")
+    seen = {}
+
+    class VisionLLM:
+        def with_structured_output(self, schema):
+            return self
+
+        def invoke(self, messages):
+            seen["content"] = messages[-1]["content"]
+            return drainer.BrowserInspection(status="ready", blocker="made-up", reason="I see a form", fields=[
+                drainer.InspectedField(name="x", uid="1_1")])
+
+    info = drainer._inspect_screenshot(
+        VisionLLM(), skill_prompt="SKILL", row={"company": "Acme", "role": "Eng"}, screenshot=shot,
+        reason="snapshot failed: boom", active_url="https://x.example/apply",
+    )
+    assert info["status"] == "pause" and info["fields"] == [] and info["blocker"] == "other"  # never acts from a picture
+    assert str(shot) in info["reason"]
+    kinds = [b["type"] for b in seen["content"]]
+    assert kinds == ["text", "image_url"] and seen["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_screenshot_inspection_survives_a_failing_vision_call(tmp_path: Path) -> None:
+    from runner.nodes import drainer
+
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"\x89PNG\r\n")
+
+    class Broken:
+        def invoke(self, messages):
+            raise RuntimeError("no vision")
+
+    info = drainer._inspect_screenshot(Broken(), skill_prompt="S", row={}, screenshot=shot, reason="r", active_url="u")
+    assert info["status"] == "pause" and "RuntimeError" in info["reason"]
